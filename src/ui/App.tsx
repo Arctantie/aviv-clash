@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ALL_CARDS, CARD_MAP } from '../data/cards';
+import { ALL_CARDS, CARD_MAP, CARDS } from '../data/cards';
 import { DEFAULT_ARENA } from '../data/arenas';
 import { updateCpuAi } from '../engine/ai';
 import { soundEngine } from '../engine/audio';
@@ -12,8 +12,10 @@ import {
   startMatch,
   stepSimulation,
 } from '../engine/sim';
-import type { GameState, HudSnapshot } from '../engine/types';
+import type { CardDef, GameState, HudSnapshot } from '../engine/types';
 import { CardFace } from './CardFace';
+
+type MenuTab = 'play' | 'deck';
 
 function formatClock(seconds: number): string {
   const s = Math.max(0, Math.ceil(seconds));
@@ -22,8 +24,30 @@ function formatClock(seconds: number): string {
   return `${m}:${rem.toString().padStart(2, '0')}`;
 }
 
+function getSpeedLabel(speed: number): string {
+  if (speed <= 0) return 'Spell';
+  if (speed >= 3.0) return 'Fast';
+  if (speed >= 2.0) return 'Medium';
+  return 'Slow';
+}
+
+function getTraitSummary(card: CardDef): string {
+  if (card.charge) return `⚡ Charge: ${card.charge.damageMultiplier}× first-hit damage`;
+  if (card.riverJump) return '🦘 Leaps straight over the river onto buildings';
+  if (card.summoner) return `🧙 Summons ${card.summoner.count} Kaplan protestors every ${card.summoner.cooldown}s`;
+  if (card.phaseTransform) return `🦍 Transforms into a faster, stronger Ape at ${Math.round(card.phaseTransform.hpThreshold * 100)}% HP`;
+  if (card.spawnCount > 1) return `⚔️ Deploys a ${card.spawnCount}-unit rush swarm`;
+  if (card.archetype === 'spell') return `☄️ Huge ${card.splashRadius ?? card.radius}-tile AoE foam ball anywhere`;
+  if (card.weaponStyle === 'rifle') return '🔫 Rapid-fire long-range M-16 burst';
+  if (card.targetType === 'buildings') return '🏗️ Targets towers & buildings only';
+  return card.description;
+}
+
+const AVG_ELIXIR = (CARDS.reduce((sum, c) => sum + c.cost, 0) / CARDS.length).toFixed(1);
+
 export const App: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const stateRef = useRef<GameState>(createInitialState(Date.now() & 0xfffffff, DEFAULT_ARENA));
   const rendererRef = useRef<ArenaRenderer3D | null>(null);
   const previewRef = useRef<PlacementPreview>({ cardId: null, x: 9, y: 20, active: false });
@@ -35,6 +59,8 @@ export const App: React.FC = () => {
   const [hud, setHud] = useState<HudSnapshot>(() => getHudSnapshot(stateRef.current));
   const [selectedCard, setSelectedCard] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
+  const [menuTab, setMenuTab] = useState<MenuTab>('play');
+  const [inspectCard, setInspectCard] = useState<CardDef | null>(null);
 
   // Keep previewRef synced with tap-selected card.
   useEffect(() => {
@@ -44,7 +70,7 @@ export const App: React.FC = () => {
     }
   }, [selectedCard]);
 
-  // Main fixed-timestep simulation + Three.js 3D render loop.
+  // Main fixed-timestep simulation + Three.js 3D render loop + world-projected HP overlay.
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -56,6 +82,16 @@ export const App: React.FC = () => {
       const rect = canvas.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         renderer.resize(rect.width, rect.height);
+        const overlay = overlayCanvasRef.current;
+        if (overlay) {
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          const ow = Math.max(1, Math.round(rect.width * dpr));
+          const oh = Math.max(1, Math.round(rect.height * dpr));
+          if (overlay.width !== ow || overlay.height !== oh) {
+            overlay.width = ow;
+            overlay.height = oh;
+          }
+        }
       }
     };
     syncSize();
@@ -90,6 +126,15 @@ export const App: React.FC = () => {
 
       syncSize();
       renderer.render(state, DEFAULT_ARENA, previewRef.current, rawDt);
+
+      const overlay = overlayCanvasRef.current;
+      const octx = overlay?.getContext('2d');
+      if (overlay && octx) {
+        const rect = canvas.getBoundingClientRect();
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        renderer.renderOverlay(octx, rect.width, rect.height, state);
+      }
 
       hudTimer += rawDt;
       if (hudTimer >= 0.08) {
@@ -184,6 +229,16 @@ export const App: React.FC = () => {
     soundEngine.unlock();
     stateRef.current = startMatch(stateRef.current, Date.now() & 0xfffffff, DEFAULT_ARENA);
     setSelectedCard(null);
+    setInspectCard(null);
+    previewRef.current = { cardId: null, x: 9, y: 20, active: false };
+    setHud(getHudSnapshot(stateRef.current));
+  };
+
+  const handleBackToMenu = () => {
+    stateRef.current = createInitialState(Date.now() & 0xfffffff, DEFAULT_ARENA);
+    setSelectedCard(null);
+    setInspectCard(null);
+    setMenuTab('play');
     previewRef.current = { cardId: null, x: 9, y: 20, active: false };
     setHud(getHudSnapshot(stateRef.current));
   };
@@ -235,6 +290,7 @@ export const App: React.FC = () => {
     }
   };
 
+  const isMenu = hud.phase === 'title';
   const nextCard = CARD_MAP[hud.nextCardId];
   const elixirFloor = Math.floor(hud.elixir);
   const elixirPercent = (hud.elixir / hud.maxElixir) * 100;
@@ -242,38 +298,40 @@ export const App: React.FC = () => {
   return (
     <div className="app-viewport">
       <div className="game-column">
-        {/* Top HUD */}
-        <header className="top-hud">
-          <div className="crown-pill enemy" aria-label={`CPU crowns: ${hud.enemyCrowns}`}>
-            <span className="crown-icon">👑</span>
-            <span>{hud.enemyCrowns}</span>
-          </div>
-
-          <div className={`clock-badge ${hud.overtime ? 'overtime' : hud.doubleElixir ? 'double' : ''}`}>
-            <span className="clock-label">
-              {hud.overtime ? 'OVERTIME' : hud.doubleElixir ? '2× ELIXIR' : 'TIME'}
-            </span>
-            <span className="clock-time">{formatClock(hud.timeRemaining)}</span>
-          </div>
-
-          <div className="hud-right">
-            <div className="crown-pill player" aria-label={`Player crowns: ${hud.playerCrowns}`}>
+        {/* In-Match Top HUD */}
+        {!isMenu && (
+          <header className="top-hud">
+            <div className="crown-pill enemy" aria-label={`CPU crowns: ${hud.enemyCrowns}`}>
               <span className="crown-icon">👑</span>
-              <span>{hud.playerCrowns}</span>
+              <span>{hud.enemyCrowns}</span>
             </div>
-            <button
-              type="button"
-              className="mute-btn"
-              onClick={handleToggleMute}
-              aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-              title={muted ? 'Unmute' : 'Mute'}
-            >
-              {muted ? '🔇' : '🔊'}
-            </button>
-          </div>
-        </header>
 
-        {/* 9:16 Live Canvas Arena */}
+            <div className={`clock-badge ${hud.overtime ? 'overtime' : hud.doubleElixir ? 'double' : ''}`}>
+              <span className="clock-label">
+                {hud.overtime ? 'OVERTIME' : hud.doubleElixir ? '2× ELIXIR' : 'TIME'}
+              </span>
+              <span className="clock-time">{formatClock(hud.timeRemaining)}</span>
+            </div>
+
+            <div className="hud-right">
+              <div className="crown-pill player" aria-label={`Player crowns: ${hud.playerCrowns}`}>
+                <span className="crown-icon">👑</span>
+                <span>{hud.playerCrowns}</span>
+              </div>
+              <button
+                type="button"
+                className="mute-btn"
+                onClick={handleToggleMute}
+                aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+                title={muted ? 'Unmute' : 'Mute'}
+              >
+                {muted ? '🔇' : '🔊'}
+              </button>
+            </div>
+          </header>
+        )}
+
+        {/* 3D Arena Canvas + World-Projected HP Overlay */}
         <div className="arena-wrap">
           <canvas
             ref={canvasRef}
@@ -282,22 +340,117 @@ export const App: React.FC = () => {
             onPointerLeave={handleCanvasPointerLeave}
             onPointerDown={handleCanvasPointerDown}
           />
+          <canvas ref={overlayCanvasRef} className="hud-overlay-canvas" aria-hidden="true" />
 
-          {/* Title Screen Overlay */}
-          {hud.phase === 'title' && (
-            <div className="overlay-backdrop">
-              <div className="modal-card title-card">
-                <div className="title-badge">1v1 LANE BATTLER</div>
-                <h1 className="game-title">
-                  AVIV<span>ROYALE</span>
-                </h1>
-                <p className="title-sub">
-                  Drop troops, cross the bridges, and smash the King Tower!
-                </p>
-                <button type="button" className="cta-button" onClick={handleStart}>
-                  PLAY!
-                </button>
-              </div>
+          {/* Mobile-First Main Menu Shell (Play / Deck) */}
+          {isMenu && (
+            <div className={`menu-shell ${menuTab === 'deck' ? 'deck-open' : ''}`}>
+              {menuTab === 'play' ? (
+                <div className="menu-play-view">
+                  <div className="menu-top-bar">
+                    <div className="menu-title-block">
+                      <span className="title-badge">3D LANE BATTLER</span>
+                      <h1 className="game-title menu-title">
+                        AVIV<span>ROYALE</span>
+                      </h1>
+                    </div>
+                    <button
+                      type="button"
+                      className="mute-btn menu-mute-btn"
+                      onClick={handleToggleMute}
+                      aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+                    >
+                      {muted ? '🔇' : '🔊'}
+                    </button>
+                  </div>
+
+                  <div className="menu-play-footer">
+                    <button type="button" className="cta-button menu-play-cta" onClick={handleStart}>
+                      ⚔️ PLAY
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="menu-deck-view">
+                  <div className="deck-header">
+                    <div>
+                      <h2 className="deck-title">BATTLE DECK</h2>
+                      <p className="deck-sub">Tap any card to inspect stats & traits</p>
+                    </div>
+                    <div className="avg-elixir-pill" aria-label={`Average elixir ${AVG_ELIXIR}`}>
+                      <span>💧</span>
+                      <strong>{AVG_ELIXIR}</strong>
+                    </div>
+                  </div>
+
+                  <div className="deck-grid">
+                    {CARDS.map((card) => (
+                      <CardFace
+                        key={card.id}
+                        card={card}
+                        affordable
+                        onClick={() => setInspectCard(card)}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Card Stats Inspector Drawer */}
+              {inspectCard && (
+                <div className="card-drawer-backdrop" onClick={() => setInspectCard(null)}>
+                  <div className="card-drawer" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      className="drawer-close-btn"
+                      onClick={() => setInspectCard(null)}
+                      aria-label="Close card details"
+                    >
+                      ✕
+                    </button>
+
+                    <div className="drawer-top">
+                      <div className="drawer-portrait">
+                        <CardFace card={inspectCard} affordable />
+                      </div>
+                      <div className="drawer-heading">
+                        <span className="drawer-archetype">{inspectCard.archetype.toUpperCase()}</span>
+                        <h3 className="drawer-name">{inspectCard.name}</h3>
+                        <p className="drawer-desc">{inspectCard.description}</p>
+                      </div>
+                    </div>
+
+                    <div className="drawer-stats-grid">
+                      <div className="stat-chip">
+                        <span className="stat-label">ELIXIR</span>
+                        <strong className="stat-val elixir">💧 {inspectCard.cost}</strong>
+                      </div>
+                      <div className="stat-chip">
+                        <span className="stat-label">HP</span>
+                        <strong className="stat-val">
+                          {inspectCard.hp > 0 ? `❤️ ${inspectCard.hp}` : '✨ Spell'}
+                        </strong>
+                      </div>
+                      <div className="stat-chip">
+                        <span className="stat-label">DAMAGE</span>
+                        <strong className="stat-val">⚔️ {inspectCard.damage}</strong>
+                      </div>
+                      <div className="stat-chip">
+                        <span className="stat-label">
+                          {inspectCard.archetype === 'spell' ? 'RADIUS' : 'SPEED / RNG'}
+                        </span>
+                        <strong className="stat-val">
+                          {inspectCard.archetype === 'spell'
+                            ? `🎯 ${inspectCard.splashRadius ?? inspectCard.radius}`
+                            : `${getSpeedLabel(inspectCard.speed)} · ${inspectCard.range.toFixed(1)}`}
+                        </strong>
+                      </div>
+                    </div>
+
+                    <div className="drawer-trait-box">{getTraitSummary(inspectCard)}</div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -320,55 +473,84 @@ export const App: React.FC = () => {
                   <span className="rc-sep">–</span>
                   <span className="rc-red">👑 {hud.enemyCrowns} CPU</span>
                 </div>
-                <button type="button" className="cta-button" onClick={handleStart}>
-                  REMATCH
-                </button>
+                <div className="result-actions">
+                  <button type="button" className="cta-button" onClick={handleStart}>
+                    REMATCH
+                  </button>
+                  <button type="button" className="secondary-button" onClick={handleBackToMenu}>
+                    BACK TO MENU
+                  </button>
+                </div>
               </div>
             </div>
           )}
         </div>
 
-        {/* Bottom Dock: Elixir + 4-Card Hand + Next Preview */}
-        <footer className="bottom-dock">
-          <div className="elixir-row">
-            <div className="elixir-drop-count">
-              <span className="drop-icon">💧</span>
-              <strong>{elixirFloor}</strong>
+        {/* Bottom Bar: 2-Tab Menu Nav on Title, or In-Match Elixir + 4-Card Hand */}
+        {isMenu ? (
+          <nav className="menu-bottom-nav" aria-label="Main navigation">
+            <button
+              type="button"
+              className={`nav-tab-btn ${menuTab === 'play' ? 'active' : ''}`}
+              onClick={() => {
+                setMenuTab('play');
+                setInspectCard(null);
+              }}
+            >
+              <span className="nav-tab-icon">⚔️</span>
+              <span>PLAY</span>
+            </button>
+            <button
+              type="button"
+              className={`nav-tab-btn ${menuTab === 'deck' ? 'active' : ''}`}
+              onClick={() => setMenuTab('deck')}
+            >
+              <span className="nav-tab-icon">🃏</span>
+              <span>DECK</span>
+            </button>
+          </nav>
+        ) : (
+          <footer className="bottom-dock">
+            <div className="elixir-row">
+              <div className="elixir-drop-count">
+                <span className="drop-icon">💧</span>
+                <strong>{elixirFloor}</strong>
+              </div>
+              <div className={`elixir-bar-track ${hud.doubleElixir ? 'glow' : ''}`}>
+                <div className="elixir-bar-fill" style={{ width: `${elixirPercent}%` }} />
+                <div className="elixir-segments">
+                  {Array.from({ length: 10 }).map((_, i) => (
+                    <span key={i} className="elixir-tick" />
+                  ))}
+                </div>
+              </div>
+              <span className="elixir-rate-tag">{hud.doubleElixir ? '2×' : '1×'}</span>
             </div>
-            <div className={`elixir-bar-track ${hud.doubleElixir ? 'glow' : ''}`}>
-              <div className="elixir-bar-fill" style={{ width: `${elixirPercent}%` }} />
-              <div className="elixir-segments">
-                {Array.from({ length: 10 }).map((_, i) => (
-                  <span key={i} className="elixir-tick" />
-                ))}
+
+            <div className="hand-row">
+              <div className="hand-cards">
+                {hud.hand.map((cardId, idx) => {
+                  const card = CARD_MAP[cardId];
+                  if (!card) return null;
+                  return (
+                    <CardFace
+                      key={`${idx}-${cardId}`}
+                      card={card}
+                      selected={selectedCard === cardId}
+                      affordable={hud.elixir >= card.cost}
+                      onPointerDown={(e) => handleCardPointerDown(cardId, e)}
+                    />
+                  );
+                })}
+              </div>
+
+              <div className="next-slot">
+                <span className="next-label">NEXT</span>
+                {nextCard && <CardFace card={nextCard} compact />}
               </div>
             </div>
-            <span className="elixir-rate-tag">{hud.doubleElixir ? '2×' : '1×'}</span>
-          </div>
-
-          <div className="hand-row">
-            <div className="hand-cards">
-              {hud.hand.map((cardId, idx) => {
-                const card = CARD_MAP[cardId];
-                if (!card) return null;
-                return (
-                  <CardFace
-                    key={`${idx}-${cardId}`}
-                    card={card}
-                    selected={selectedCard === cardId}
-                    affordable={hud.elixir >= card.cost}
-                    onPointerDown={(e) => handleCardPointerDown(cardId, e)}
-                  />
-                );
-              })}
-            </div>
-
-            <div className="next-slot">
-              <span className="next-label">NEXT</span>
-              {nextCard && <CardFace card={nextCard} compact />}
-            </div>
-          </div>
-        </footer>
+          </footer>
+        )}
       </div>
     </div>
   );

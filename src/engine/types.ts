@@ -64,11 +64,22 @@ export interface SummonerTrait {
   spread: number;
 }
 
+export interface FaceCrop {
+  /** Zoom factor into the card portrait (e.g. 2.0 zooms 2x onto the face). */
+  zoom: number;
+  /** Horizontal center offset in normalized image coords (-0.5..0.5, + = right). */
+  offsetX: number;
+  /** Vertical center offset in normalized image coords (-0.5..0.5, + = down). */
+  offsetY: number;
+}
+
 export interface PhaseTransformTrait {
   /** Trigger when hp / maxHp <= hpThreshold (e.g. 0.5). */
   hpThreshold: number;
   /** Optional alternate head portrait art URL when transformed. */
   artPath?: string;
+  /** Optional face crop override when transformed. */
+  faceCrop?: FaceCrop;
   /** Stat multipliers applied once on transform. */
   speedMultiplier?: number;
   damageMultiplier?: number;
@@ -95,6 +106,10 @@ export interface CardDef {
   archetype: CardArchetype;
   puppetStyle: PuppetStyle;
   artPath: string;
+  /** Optional dedicated head-only face portrait URL (e.g. /cards/<id>_face.png). */
+  faceUrl?: string;
+  /** Optional crop framing to zoom onto the person's face from artPath. */
+  faceCrop?: FaceCrop;
   color: string;
   accentColor: string;
   gradient: [string, string];
@@ -212,6 +227,18 @@ export interface ArenaTheme {
     enemySideTower?: string;
     playerKingTower?: string;
     enemyKingTower?: string;
+  };
+  /** Optional low-poly surroundings outside the arena border walls. */
+  surroundings?: {
+    apronColor: string;
+    borderPathColor: string;
+    items: Array<{
+      kind: 'tree' | 'pine' | 'bush_cluster' | 'rock' | 'pillar' | 'banner_post';
+      x: number;
+      y: number;
+      scale: number;
+      color?: string;
+    }>;
   };
 }
 

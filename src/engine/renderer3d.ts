@@ -410,15 +410,32 @@ export class ArenaRenderer3D {
     const arenaGroup = new THREE.Group();
     this.scene.add(arenaGroup);
 
-    // Outer grass skirt placed well below riverbed so recessed river water is never occluded
+    // Outer grass apron placed well below riverbed so recessed river water is never occluded
+    const apronColor = arena.surroundings?.apronColor ?? '#3a7a30';
     const outerGrass = new THREE.Mesh(
-      new THREE.PlaneGeometry(76, 96),
-      new THREE.MeshStandardMaterial({ color: 0x4d923f, roughness: 0.95 })
+      new THREE.PlaneGeometry(80, 100),
+      new THREE.MeshStandardMaterial({ color: apronColor, roughness: 0.96 })
     );
     outerGrass.rotation.x = -Math.PI / 2;
     outerGrass.position.y = -0.75;
     outerGrass.receiveShadow = true;
     arenaGroup.add(outerGrass);
+
+    // Subtle stone path apron hugging the outside of the arena walls
+    const borderPathColor = arena.surroundings?.borderPathColor ?? '#a8a29e';
+    const borderPathMat = new THREE.MeshStandardMaterial({ color: borderPathColor, roughness: 0.9 });
+    const addOuterPath = (cx: number, cz: number, w: number, d: number) => {
+      const p = new THREE.Mesh(new THREE.BoxGeometry(w, 0.14, d), borderPathMat);
+      p.position.set(cx, -0.68, cz);
+      p.receiveShadow = true;
+      arenaGroup.add(p);
+    };
+    addOuterPath(0, -HALF_H - 1.55, WORLD_WIDTH + 5.2, 2.2);
+    addOuterPath(0, HALF_H + 1.55, WORLD_WIDTH + 5.2, 2.2);
+    addOuterPath(-HALF_W - 1.55, -HALF_H / 2 - 0.6, 2.0, HALF_H - 0.2);
+    addOuterPath(HALF_W + 1.55, -HALF_H / 2 - 0.6, 2.0, HALF_H - 0.2);
+    addOuterPath(-HALF_W - 1.55, HALF_H / 2 + 0.6, 2.0, HALF_H - 0.2);
+    addOuterPath(HALF_W + 1.55, HALF_H / 2 + 0.6, 2.0, HALF_H - 0.2);
 
     // Lush checkerboard grass ground mesh (split north & south of the recessed river)
     const grassTex = createCheckerGrassTexture(arena.groundBase, arena.groundAlt);
@@ -620,6 +637,126 @@ export class ArenaRenderer3D {
 
     // Config-driven 3D Props from arena.props
     this.buildArenaProps(arenaGroup, arena);
+
+    // Config-driven low-poly Outer Surroundings outside the arena walls
+    this.buildOuterSurroundings(arenaGroup, arena);
+  }
+
+  private buildOuterSurroundings(parent: THREE.Group, arena: ArenaTheme): void {
+    const items = arena.surroundings?.items;
+    if (!items || items.length === 0) return;
+
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x7c4a21, roughness: 0.9 });
+    const stoneMat = new THREE.MeshStandardMaterial({ color: arena.wallColor, roughness: 0.85, flatShading: true });
+    const stoneTopMat = new THREE.MeshStandardMaterial({ color: arena.wallTop, roughness: 0.75, flatShading: true });
+    const trunkGeom = new THREE.CylinderGeometry(0.18, 0.26, 1.1, 7);
+    const canopyGeom = new THREE.DodecahedronGeometry(0.85, 0);
+    const pineGeom = new THREE.ConeGeometry(0.85, 1.8, 7);
+    const rockGeom = new THREE.DodecahedronGeometry(0.55, 0);
+
+    for (const item of items) {
+      const wx = toWorldX(item.x);
+      const wz = toWorldZ(item.y);
+      const s = item.scale;
+      const baseY = -0.68;
+
+      if (item.kind === 'tree') {
+        const g = new THREE.Group();
+        g.position.set(wx, baseY, wz);
+        const trunk = new THREE.Mesh(trunkGeom, trunkMat);
+        trunk.position.y = 0.55 * s;
+        trunk.scale.setScalar(s);
+        trunk.castShadow = true;
+        const leafMat = new THREE.MeshStandardMaterial({
+          color: item.color ?? '#22c55e',
+          roughness: 0.82,
+          flatShading: true,
+        });
+        const crown = new THREE.Mesh(canopyGeom, leafMat);
+        crown.position.y = 1.45 * s;
+        crown.scale.set(s * 1.1, s * 0.95, s * 1.1);
+        crown.castShadow = true;
+        crown.receiveShadow = true;
+        g.add(trunk, crown);
+        parent.add(g);
+      } else if (item.kind === 'pine') {
+        const g = new THREE.Group();
+        g.position.set(wx, baseY, wz);
+        const trunk = new THREE.Mesh(trunkGeom, trunkMat);
+        trunk.position.y = 0.45 * s;
+        trunk.scale.set(s * 0.85, s * 0.85, s * 0.85);
+        trunk.castShadow = true;
+        const leafMat = new THREE.MeshStandardMaterial({
+          color: item.color ?? '#15803d',
+          roughness: 0.85,
+          flatShading: true,
+        });
+        const c1 = new THREE.Mesh(pineGeom, leafMat);
+        c1.position.y = 1.35 * s;
+        c1.scale.setScalar(s);
+        c1.castShadow = true;
+        const c2 = new THREE.Mesh(pineGeom, leafMat);
+        c2.position.y = 2.15 * s;
+        c2.scale.setScalar(s * 0.72);
+        c2.castShadow = true;
+        g.add(trunk, c1, c2);
+        parent.add(g);
+      } else if (item.kind === 'bush_cluster') {
+        const leafMat = new THREE.MeshStandardMaterial({
+          color: item.color ?? '#16a34a',
+          roughness: 0.86,
+          flatShading: true,
+        });
+        const g = new THREE.Group();
+        g.position.set(wx, baseY, wz);
+        const offsets: Array<[number, number, number, number]> = [
+          [0, 0.42, 0, 0.75],
+          [-0.52, 0.32, 0.15, 0.56],
+          [0.5, 0.3, -0.1, 0.54],
+        ];
+        for (const [ox, oy, oz, r] of offsets) {
+          const b = new THREE.Mesh(canopyGeom, leafMat);
+          b.position.set(ox * s, oy * s, oz * s);
+          b.scale.setScalar(r * s);
+          b.castShadow = true;
+          b.receiveShadow = true;
+          g.add(b);
+        }
+        parent.add(g);
+      } else if (item.kind === 'rock') {
+        const r = new THREE.Mesh(rockGeom, stoneMat);
+        r.position.set(wx, baseY + 0.32 * s, wz);
+        r.scale.set(s * 1.15, s * 0.75, s);
+        r.rotation.set(0.3, wx * 0.5, 0.2);
+        r.castShadow = true;
+        r.receiveShadow = true;
+        parent.add(r);
+      } else if (item.kind === 'pillar') {
+        const g = new THREE.Group();
+        g.position.set(wx, baseY, wz);
+        const col = new THREE.Mesh(new THREE.BoxGeometry(0.75 * s, 1.45 * s, 0.75 * s), stoneMat);
+        col.position.y = 0.72 * s;
+        col.castShadow = true;
+        col.receiveShadow = true;
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(0.95 * s, 0.26 * s, 0.95 * s), stoneTopMat);
+        cap.position.y = 1.52 * s;
+        cap.castShadow = true;
+        g.add(col, cap);
+        parent.add(g);
+      } else if (item.kind === 'banner_post') {
+        const g = new THREE.Group();
+        g.position.set(wx, baseY, wz);
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08 * s, 0.09 * s, 2.3 * s, 6), trunkMat);
+        pole.position.y = 1.15 * s;
+        pole.castShadow = true;
+        const flagMat = new THREE.MeshStandardMaterial({ color: item.color ?? '#ef4444', roughness: 0.5 });
+        const flag = new THREE.Mesh(new THREE.BoxGeometry(0.95 * s, 0.55 * s, 0.06), flagMat);
+        flag.position.set(0.45 * s, 1.9 * s, 0);
+        flag.castShadow = true;
+        g.add(pole, flag);
+        parent.add(g);
+      }
+    }
   }
 
   private buildArenaProps(parent: THREE.Group, arena: ArenaTheme): void {
@@ -683,7 +820,7 @@ export class ArenaRenderer3D {
   }
 
   // -------------------------------------------------------------------------
-  // Responsive Portrait ~55° Camera Framing
+  // Responsive Portrait ~55° Camera Framing (closes top void cleanly)
   // -------------------------------------------------------------------------
   public resize(cssWidth: number, cssHeight: number): void {
     const w = Math.max(1, Math.round(cssWidth));
@@ -697,49 +834,46 @@ export class ArenaRenderer3D {
 
     const aspect = w / h;
     this.camera.aspect = aspect;
-    this.camera.fov = 38;
+    this.camera.fov = 39;
     this.camera.updateProjectionMatrix();
 
-    // Frame tightly at ~55° elevation from south looking north so both
-    // player & enemy King Towers and side walls fit comfortably in portrait.
-    const tiltRad = THREE.MathUtils.degToRad(55);
+    // Frame tightly at ~54° elevation looking north so the north wall sits close
+    // to the top HUD while both King Towers & the bottom wall stay comfortably visible.
+    const tiltRad = THREE.MathUtils.degToRad(54);
     const dirY = Math.sin(tiltRad);
     const dirZ = Math.cos(tiltRad);
-    this.cameraLookAt.set(0, 0.3, -0.35);
 
     const corners = [
-      new THREE.Vector3(-9.7, 0, -16.6),
-      new THREE.Vector3(9.7, 0, -16.6),
-      new THREE.Vector3(-9.7, 0, 16.5),
-      new THREE.Vector3(9.7, 0, 16.5),
-      new THREE.Vector3(-9.4, 3.8, -14.2),
-      new THREE.Vector3(9.4, 3.8, -14.2),
-      new THREE.Vector3(-9.4, 3.8, 14.2),
-      new THREE.Vector3(9.4, 3.8, 14.2),
+      new THREE.Vector3(-9.55, 0, -16.5),
+      new THREE.Vector3(9.55, 0, -16.5),
+      new THREE.Vector3(-9.55, 0, 16.4),
+      new THREE.Vector3(9.55, 0, 16.4),
+      new THREE.Vector3(-9.2, 3.6, -14.2),
+      new THREE.Vector3(9.2, 3.6, -14.2),
+      new THREE.Vector3(-9.2, 3.6, 14.2),
+      new THREE.Vector3(9.2, 3.6, 14.2),
     ];
 
-    // Binary search minimum distance D so all arena corners fit within 95% NDC
-    let lo = 22;
-    let hi = 72;
+    // 1. Find tightest distance D where horizontal width & vertical span fit
+    let lookZ = 1.4;
+    let lo = 20;
+    let hi = 68;
     for (let iter = 0; iter < 18; iter++) {
       const mid = (lo + hi) * 0.5;
-      this.camera.position.set(
-        this.cameraLookAt.x,
-        this.cameraLookAt.y + mid * dirY,
-        this.cameraLookAt.z + mid * dirZ
-      );
-      this.camera.lookAt(this.cameraLookAt);
+      this.camera.position.set(0, 0.25 + mid * dirY, lookZ + mid * dirZ);
+      this.camera.lookAt(0, 0.25, lookZ);
       this.camera.updateMatrixWorld();
 
-      let fits = true;
+      let maxAbsX = 0;
+      let minY = Infinity;
+      let maxY = -Infinity;
       for (const c of corners) {
         const p = c.clone().project(this.camera);
-        if (Math.abs(p.x) > 0.96 || Math.abs(p.y) > 0.95) {
-          fits = false;
-          break;
-        }
+        maxAbsX = Math.max(maxAbsX, Math.abs(p.x));
+        minY = Math.min(minY, p.y);
+        maxY = Math.max(maxY, p.y);
       }
-      if (fits) {
+      if (maxAbsX <= 0.975 && maxY - minY <= 1.82) {
         hi = mid;
       } else {
         lo = mid;
@@ -747,6 +881,34 @@ export class ArenaRenderer3D {
     }
 
     const finalDist = hi;
+
+    // 2. Shift lookZ so the top of the enemy King Tower / north wall lands near
+    //    NDC y = +0.86 (closing the top dead strip) while bottom wall stays >= -0.94.
+    let zLo = -4.0;
+    let zHi = 7.0;
+    for (let iter = 0; iter < 16; iter++) {
+      const zMid = (zLo + zHi) * 0.5;
+      this.camera.position.set(0, 0.25 + finalDist * dirY, zMid + finalDist * dirZ);
+      this.camera.lookAt(0, 0.25, zMid);
+      this.camera.updateMatrixWorld();
+
+      let maxY = -Infinity;
+      let minY = Infinity;
+      for (const c of corners) {
+        const p = c.clone().project(this.camera);
+        maxY = Math.max(maxY, p.y);
+        minY = Math.min(minY, p.y);
+      }
+      // Target maxY ≈ 0.85, never pushing bottom below -0.95
+      if (maxY < 0.85 && minY > -0.94) {
+        zLo = zMid;
+      } else {
+        zHi = zMid;
+      }
+    }
+
+    lookZ = zLo;
+    this.cameraLookAt.set(0, 0.25, lookZ);
     this.cameraBasePos.set(
       this.cameraLookAt.x,
       this.cameraLookAt.y + finalDist * dirY,
@@ -938,8 +1100,159 @@ export class ArenaRenderer3D {
       this.cameraLookAt.y,
       this.cameraLookAt.z + state.screenShakeY * shakeScale * 0.5
     );
+    this.camera.updateMatrixWorld();
+
+    // 11. Keep every unit's unlit circular portrait head facing the camera cleanly
+    for (const rig of this.unitRigs.values()) {
+      rig.root.updateMatrixWorld(true);
+      rig.headMedallion.lookAt(this.camera.position);
+    }
 
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /**
+   * Projects 3D world coordinates to CSS pixel coordinates on the arena canvas
+   * and draws crisp, clamped HP bars above all 6 towers & damaged units plus
+   * an animated Zzz sleeping crown badge above inactive King Towers.
+   */
+  public renderOverlay(
+    ctx: CanvasRenderingContext2D,
+    cssWidth: number,
+    cssHeight: number,
+    state: GameState
+  ): void {
+    ctx.clearRect(0, 0, cssWidth, cssHeight);
+    if (state.phase === 'title') return;
+
+    const proj = new THREE.Vector3();
+    const project = (wx: number, wy: number, wz: number): { x: number; y: number; visible: boolean } => {
+      proj.set(wx, wy, wz).project(this.camera);
+      const visible = proj.z >= -1 && proj.z <= 1;
+      return {
+        x: (proj.x * 0.5 + 0.5) * cssWidth,
+        y: (-proj.y * 0.5 + 0.5) * cssHeight,
+        visible,
+      };
+    };
+
+    const drawBar = (
+      cx: number,
+      cy: number,
+      w: number,
+      h: number,
+      ratio: number,
+      isPlayer: boolean,
+      hpText?: string
+    ) => {
+      const clampedX = Math.max(w / 2 + 6, Math.min(cssWidth - w / 2 - 6, cx));
+      const clampedY = Math.max(20, Math.min(cssHeight - 12, cy));
+      const x = clampedX - w / 2;
+      const y = clampedY - h / 2;
+      const r = h / 2;
+
+      ctx.save();
+      // Dark comic pill track
+      ctx.beginPath();
+      ctx.roundRect(x - 1.5, y - 1.5, w + 3, h + 3, r + 1.5);
+      ctx.fillStyle = '#0f172a';
+      ctx.fill();
+
+      // Inner dark background
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, r);
+      ctx.fillStyle = '#1e293b';
+      ctx.fill();
+
+      // Glossy team fill
+      const fillW = Math.max(0, w * Math.max(0, Math.min(1, ratio)));
+      if (fillW > 0.5) {
+        const grad = ctx.createLinearGradient(x, y, x, y + h);
+        if (isPlayer) {
+          grad.addColorStop(0, '#60a5fa');
+          grad.addColorStop(1, '#2563eb');
+        } else {
+          grad.addColorStop(0, '#f87171');
+          grad.addColorStop(1, '#dc2626');
+        }
+        ctx.beginPath();
+        ctx.roundRect(x, y, fillW, h, r);
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        // Top gloss highlight
+        ctx.beginPath();
+        ctx.roundRect(x + 1, y + 0.5, Math.max(0, fillW - 2), h * 0.42, r);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.32)';
+        ctx.fill();
+      }
+
+      if (hpText) {
+        ctx.font = '800 9.5px "Fredoka", system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineWidth = 2.6;
+        ctx.strokeStyle = '#0f172a';
+        ctx.strokeText(hpText, clampedX, clampedY + 0.5);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(hpText, clampedX, clampedY + 0.5);
+      }
+      ctx.restore();
+    };
+
+    // 1. All 6 Towers (blue for player, red for enemy) + Zzz badge on inactive King Towers
+    for (const tower of state.towers) {
+      if (!tower.alive) continue;
+      const rig = this.towerRigs.get(tower.id);
+      const anchorY = rig ? rig.hpAnchorY : tower.kind === 'king' ? 5.2 : 4.2;
+      const pt = project(toWorldX(tower.x), anchorY, toWorldZ(tower.y));
+      if (!pt.visible) continue;
+
+      const isKing = tower.kind === 'king';
+      const barW = isKing ? 58 : 46;
+      const barH = isKing ? 11 : 9.5;
+      const ratio = tower.hp / Math.max(1, tower.maxHp);
+      drawBar(pt.x, pt.y, barW, barH, ratio, tower.team === 'player', `${Math.ceil(tower.hp)}`);
+
+      // Sleeping Zzz + crown badge above inactive King Towers
+      if (isKing && !tower.active) {
+        const bob = Math.sin(this.timeAcc * 3.2 + tower.id) * 2.5;
+        const badgeX = pt.x + barW / 2 + 16;
+        const badgeY = Math.max(18, pt.y - 4 + bob);
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(badgeX - 18, badgeY - 9, 36, 17, 8);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+        ctx.fill();
+        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = '#facc15';
+        ctx.stroke();
+
+        ctx.font = '800 9.5px "Fredoka", system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#fde047';
+        ctx.fillText('👑Zzz', badgeX, badgeY);
+        ctx.restore();
+      }
+    }
+
+    // 2. Damaged 3D Units
+    for (const unit of state.units) {
+      if (unit.hp >= unit.maxHp || unit.hp <= 0) continue;
+      const rig = this.unitRigs.get(unit.id);
+      const scale = (unit.scaleMultiplier || 1) * (rig?.baseScale ?? 1);
+      const jumpY = unit.isJumpingRiver ? unit.jumpHeight * 1.45 : 0;
+      const anchorY = (rig ? rig.hpAnchorY : 2.0) * scale + jumpY;
+      const pt = project(toWorldX(unit.x), anchorY, toWorldZ(unit.y));
+      if (!pt.visible) continue;
+
+      const isBig = unit.cardId === 'peleg' || unit.cardId === 'shaked';
+      const isSwarm = unit.cardId === 'yael_army' || unit.cardId === 'kaplan_protestor';
+      const barW = isBig ? 42 : isSwarm ? 20 : 30;
+      const barH = isBig ? 7.5 : isSwarm ? 5 : 6;
+      drawBar(pt.x, pt.y, barW, barH, unit.hp / Math.max(1, unit.maxHp), unit.team === 'player');
+    }
   }
 
   private syncTowers(state: GameState, arena: ArenaTheme, dt: number): void {
@@ -984,7 +1297,6 @@ export class ArenaRenderer3D {
 
       rig.intactGroup.visible = tower.alive;
       rig.rubbleGroup.visible = !tower.alive;
-      rig.hpBarGroup.visible = tower.alive;
 
       if (!tower.alive) continue;
 
@@ -1021,13 +1333,6 @@ export class ArenaRenderer3D {
           mat.emissiveIntensity = 1;
         }
       }
-
-      // Billboard HP bar
-      rig.hpBarGroup.quaternion.copy(this.camera.quaternion);
-      const ratio = Math.max(0, Math.min(1, tower.hp / tower.maxHp));
-      const fullW = (rig.hpBarGroup.userData.barWidth as number) || 1.45;
-      rig.hpFill.scale.x = Math.max(0.001, fullW * ratio);
-      rig.hpFill.position.x = -(fullW * (1 - ratio)) * 0.5;
     }
 
     // Cleanup stale towers if match restarted
@@ -1076,7 +1381,7 @@ export class ArenaRenderer3D {
       }
 
       // Apply loaded face texture if it arrived asynchronously
-      refreshRigFaceTextures(rig, unit.artPathOverride ?? card.artPath);
+      refreshRigFaceTextures(rig, card);
 
       // Detect Mantsour landing from river leap -> spawn landing dust ring!
       const wasJumping = this.unitPrevJump.get(unit.id) ?? false;
@@ -1232,17 +1537,6 @@ export class ArenaRenderer3D {
           mat.emissiveIntensity = 1;
         }
       }
-
-      // World-space HP bar (shown once damaged or for big tanks)
-      const damaged = unit.hp < unit.maxHp;
-      rig.hpBarGroup.visible = damaged;
-      if (damaged) {
-        rig.hpBarGroup.quaternion.copy(this.camera.quaternion);
-        const ratio = Math.max(0, Math.min(1, unit.hp / unit.maxHp));
-        const fullW = (rig.hpBarGroup.userData.barWidth as number) || 0.85;
-        rig.hpFill.scale.x = Math.max(0.001, fullW * ratio);
-        rig.hpFill.position.x = -(fullW * (1 - ratio)) * 0.5;
-      }
     }
 
     // Handle KO units -> quick tumble/poof animation!
@@ -1250,7 +1544,6 @@ export class ArenaRenderer3D {
       if (!aliveIds.has(id)) {
         this.unitRigs.delete(id);
         this.unitPrevJump.delete(id);
-        rig.hpBarGroup.visible = false;
         this.spawnParticles(rig.root.position.x, 0.6, rig.root.position.z, 7, 0xf8fafc, {
           speed: 2.8,
           upSpeed: 2.8,
