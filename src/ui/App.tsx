@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ALL_CARDS, CARD_MAP } from '../data/cards';
-import { DEFAULT_ARENA, WORLD_HEIGHT, WORLD_WIDTH } from '../data/arenas';
+import { DEFAULT_ARENA } from '../data/arenas';
 import { updateCpuAi } from '../engine/ai';
 import { soundEngine } from '../engine/audio';
-import { ArenaRenderer, type PlacementPreview } from '../engine/renderer';
+import { ArenaRenderer3D, type PlacementPreview } from '../engine/renderer3d';
 import {
   FIXED_DT,
   applyDeployEvent,
@@ -25,7 +25,7 @@ function formatClock(seconds: number): string {
 export const App: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stateRef = useRef<GameState>(createInitialState(Date.now() & 0xfffffff, DEFAULT_ARENA));
-  const rendererRef = useRef<ArenaRenderer | null>(null);
+  const rendererRef = useRef<ArenaRenderer3D | null>(null);
   const previewRef = useRef<PlacementPreview>({ cardId: null, x: 9, y: 20, active: false });
   const draggingCardRef = useRef<string | null>(null);
   const dragMovedRef = useRef(false);
@@ -44,29 +44,30 @@ export const App: React.FC = () => {
     }
   }, [selectedCard]);
 
-  // Main fixed-timestep simulation + Canvas render loop.
+  // Main fixed-timestep simulation + Three.js 3D render loop.
   useEffect(() => {
-    const renderer = new ArenaRenderer();
-    renderer.preloadThemeAndCards(DEFAULT_ARENA, ALL_CARDS);
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const renderer = new ArenaRenderer3D(canvas, DEFAULT_ARENA, ALL_CARDS);
     rendererRef.current = renderer;
+
+    const syncSize = () => {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        renderer.resize(rect.width, rect.height);
+      }
+    };
+    syncSize();
+
+    const resizeObserver = new ResizeObserver(syncSize);
+    resizeObserver.observe(canvas);
+    window.addEventListener('resize', syncSize);
 
     let rafId = 0;
     let lastTime = performance.now();
     let accumulator = 0;
     let hudTimer = 0;
-
-    const resizeCanvas = () => {
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const rect = canvas.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = Math.max(1, Math.round(rect.width * dpr));
-      const h = Math.max(1, Math.round(rect.height * dpr));
-      if (canvas.width !== w || canvas.height !== h) {
-        canvas.width = w;
-        canvas.height = h;
-      }
-    };
 
     const loop = (now: number) => {
       const rawDt = Math.min(0.1, (now - lastTime) / 1000);
@@ -87,19 +88,8 @@ export const App: React.FC = () => {
         state.pendingAudioEvents.length = 0;
       }
 
-      resizeCanvas();
-      const canvas = canvasRef.current;
-      const ctx = canvas?.getContext('2d');
-      if (canvas && ctx) {
-        renderer.render(
-          ctx,
-          canvas.width,
-          canvas.height,
-          state,
-          DEFAULT_ARENA,
-          previewRef.current
-        );
-      }
+      syncSize();
+      renderer.render(state, DEFAULT_ARENA, previewRef.current, rawDt);
 
       hudTimer += rawDt;
       if (hudTimer >= 0.08) {
@@ -111,20 +101,26 @@ export const App: React.FC = () => {
     };
 
     rafId = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      resizeObserver.disconnect();
+      window.removeEventListener('resize', syncSize);
+      renderer.dispose();
+      rendererRef.current = null;
+    };
   }, []);
 
-  const clientToWorld = (clientX: number, clientY: number): { x: number; y: number; inside: boolean } => {
-    const canvas = canvasRef.current;
-    if (!canvas) return { x: 0, y: 0, inside: false };
-    const rect = canvas.getBoundingClientRect();
-    const x = ((clientX - rect.left) / rect.width) * WORLD_WIDTH;
-    const y = ((clientY - rect.top) / rect.height) * WORLD_HEIGHT;
-    const inside = clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
-    return { x, y, inside };
+  const clientToWorld = (
+    clientX: number,
+    clientY: number,
+    fingerOffsetY = 0
+  ): { x: number; y: number; inside: boolean } => {
+    const renderer = rendererRef.current;
+    if (!renderer) return { x: 9, y: 20, inside: false };
+    return renderer.screenToWorld(clientX, clientY + fingerOffsetY);
   };
 
-  // Global pointer tracking for drag-and-drop card deployment.
+  // Global pointer tracking for drag-and-drop card deployment onto the 3D field.
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
       if (!draggingCardRef.current) return;
@@ -132,7 +128,8 @@ export const App: React.FC = () => {
       if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) {
         dragMovedRef.current = true;
       }
-      const pt = clientToWorld(e.clientX, e.clientY);
+      const fingerOffset = e.pointerType === 'touch' ? -28 : 0;
+      const pt = clientToWorld(e.clientX, e.clientY, fingerOffset);
       previewRef.current = {
         cardId: draggingCardRef.current,
         x: pt.x,
@@ -144,7 +141,8 @@ export const App: React.FC = () => {
     const onUp = (e: PointerEvent) => {
       const cardId = draggingCardRef.current;
       if (!cardId) return;
-      const pt = clientToWorld(e.clientX, e.clientY);
+      const fingerOffset = e.pointerType === 'touch' ? -28 : 0;
+      const pt = clientToWorld(e.clientX, e.clientY, fingerOffset);
       draggingCardRef.current = null;
       dragStartRef.current = null;
 

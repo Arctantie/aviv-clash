@@ -1,18 +1,19 @@
 # Aviv Royale — AGENTS.md
 
-Lean, portrait-first 1v1 lane battler in **TypeScript + Vite + HTML5 Canvas** with a React UI shell.
+Mobile-only, portrait fullscreen 3D 1v1 lane battler in **TypeScript + Vite + Three.js** with a React UI shell.
 
 ## Repo Map
 - `src/data/cards.ts` — Single source of truth for all card stats, archetypes, visuals, and art paths.
-- `src/data/arenas.ts` — Config-driven arena & tower themes (ground, lanes, divider, bridges, props, optional tower/background sprites).
+- `src/data/arenas.ts` — Config-driven arena & tower themes (ground, lanes, divider, bridges, props, optional tower/background overrides).
 - `src/engine/types.ts` — Shared immutable/simulation types (`Team`, `Unit`, `Tower`, `Projectile`, `SpellEffect`, `CardDef`, `ArenaTheme`, `DeployEvent`).
 - `src/engine/sim.ts` — Headless, deterministic `60 Hz` simulation (fixed timestep, seeded PRNG, targeting, bridge pathing, combat, elixir, win conditions).
 - `src/engine/ai.ts` — Fair CPU opponent managing its own elixir pool, hand cycle, defense, and pushes.
 - `src/engine/audio.ts` — Procedural Web Audio API SFX synthesizer with mute support.
-- `src/engine/renderer.ts` — Cartoony 2D Canvas renderer: cutout puppet rigs, bold dark outlines, cel-shading, shadows, HP bars, telegraphs, placement preview.
-- `src/ui/App.tsx` — Comic/cartoony React UI shell (Title, HUD, 4-card hand + next preview, Victory/Rematch modal).
+- `src/engine/models3d.ts` — Articulated low-poly 3D character rigs for all 8 cards (+ Kaplan protestor token) and 3D Side/King towers with face texture mapping.
+- `src/engine/renderer3d.ts` — Mobile-first Three.js 3D arena renderer (~55° camera, shadows, river, bridges, pooled 3D particles, Fuel foam ball spell, raycast placement preview).
+- `src/ui/App.tsx` — Mobile fullscreen React UI shell (Title, safe-area HUD, 4-card hand + next preview, touch drag/tap raycast deployment, Victory/Rematch modal).
 - `src/ui/CardFace.tsx` — Shared cartoony card component with art loading and vector/initials fallback.
-- `public/cards/` — Optional custom card/head art PNGs named `<cardId>.png`.
+- `public/cards/` — Custom card/head art PNGs named `<cardId>.png`.
 
 ## Key Conventions
 - **Add a card:** Drop art at `public/cards/<id>.png` (optional; graceful fallback exists) and add one entry to `CARDS` in `src/data/cards.ts`.
