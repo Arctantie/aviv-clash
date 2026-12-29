@@ -22,6 +22,71 @@ export type PuppetStyle =
 
 export type TargetType = 'all' | 'ground' | 'buildings';
 
+export type WeaponStyle =
+  | 'sword'
+  | 'lance'
+  | 'hammer'
+  | 'rifle'
+  | 'staff'
+  | 'sign'
+  | 'fist';
+
+export type ProjectileStyle = 'orb' | 'tracer' | 'lob';
+
+export type SpellStyle = 'meteor' | 'foam_ball';
+
+export interface ChargeTrait {
+  /** Continuous movement distance (world units) before entering charge state. */
+  triggerDistance: number;
+  /** Movement speed multiplier while charging (e.g. 1.85). */
+  speedMultiplier: number;
+  /** Damage multiplier applied on the first hit while charging (e.g. 2.0). */
+  damageMultiplier: number;
+}
+
+export interface RiverJumpTrait {
+  /** Peak vertical hop offset in world units while leaping over the river. */
+  arcHeight: number;
+  /** Optional movement speed multiplier while leaping (default 1.2). */
+  speedMultiplier?: number;
+}
+
+export interface SummonerTrait {
+  /** Card/token ID to spawn (resolved via CARD_MAP). */
+  tokenId: string;
+  /** Number of token units spawned per wave. */
+  count: number;
+  /** Seconds between summon waves. */
+  cooldown: number;
+  /** Initial delay after deploy before the first wave (seconds). */
+  initialDelay?: number;
+  /** Spread radius around the summoner. */
+  spread: number;
+}
+
+export interface PhaseTransformTrait {
+  /** Trigger when hp / maxHp <= hpThreshold (e.g. 0.5). */
+  hpThreshold: number;
+  /** Optional alternate head portrait art URL when transformed. */
+  artPath?: string;
+  /** Stat multipliers applied once on transform. */
+  speedMultiplier?: number;
+  damageMultiplier?: number;
+  attackCooldownMultiplier?: number;
+  windupTimeMultiplier?: number;
+  /** Visual puppet scale multiplier when transformed. */
+  scaleMultiplier?: number;
+  /** Optional target type override when transformed. */
+  targetType?: TargetType;
+  /** Optional color overrides when transformed. */
+  bodyColor?: string;
+  accentColor?: string;
+  /** Optional floating label popped on transform. */
+  label?: string;
+  /** Optional renderer silhouette mode. */
+  visualForm?: 'ape';
+}
+
 export interface CardDef {
   id: string;
   name: string;
@@ -34,7 +99,9 @@ export interface CardDef {
   accentColor: string;
   gradient: [string, string];
   description: string;
-  /** Number of entities spawned on deploy (e.g. 4 for swarm). */
+  /** If true, this definition is a spawned token and not part of playable decks. */
+  isToken?: boolean;
+  /** Number of entities spawned on deploy (e.g. 11 for swarm). */
   spawnCount: number;
   /** Spread radius when spawning multiple units. */
   spawnSpread: number;
@@ -57,7 +124,7 @@ export interface CardDef {
   projectileSpeed?: number;
   /** Optional building lifetime in seconds (HP decays linearly). */
   lifetime?: number;
-  /** Optional spell tower damage multiplier (e.g. 0.4 for Meteor). */
+  /** Optional spell tower damage multiplier (e.g. 0.36 for Fuel). */
   towerDamageMultiplier?: number;
   /** Optional spell telegraph duration in seconds. */
   spellDelay?: number;
@@ -65,6 +132,17 @@ export interface CardDef {
   aggroRange?: number;
   /** Optional slight knockback impulse on hit. */
   knockback?: number;
+  /** Optional renderer weapon prop style. */
+  weaponStyle?: WeaponStyle;
+  /** Optional projectile visual style. */
+  projectileStyle?: ProjectileStyle;
+  /** Optional spell visual style. */
+  spellStyle?: SpellStyle;
+  /** Optional reusable gameplay traits. */
+  charge?: ChargeTrait;
+  riverJump?: RiverJumpTrait;
+  summoner?: SummonerTrait;
+  phaseTransform?: PhaseTransformTrait;
 }
 
 export interface TowerAnchor {
@@ -190,6 +268,32 @@ export interface Unit {
   recoil: number;
   /** Whether the unit is actively attacking this frame. */
   lastAttackKind: 'melee' | 'ranged' | 'none';
+  /** Optional weapon prop style override. */
+  weaponStyle?: WeaponStyle;
+  /** Optional projectile style override. */
+  projectileStyle?: ProjectileStyle;
+  /** Charge trait runtime state. */
+  chargeDistance: number;
+  isCharging: boolean;
+  /** River jumper trait runtime state. */
+  isJumpingRiver: boolean;
+  jumpProgress: number;
+  jumpHeight: number;
+  jumpStartX: number;
+  jumpStartY: number;
+  jumpEndX: number;
+  jumpEndY: number;
+  /** Summoner trait runtime state. */
+  summonTimer: number;
+  summonAnimTimer: number;
+  /** Phase transform trait runtime state. */
+  transformed: boolean;
+  transformTimer: number;
+  visualForm?: 'ape';
+  bodyColorOverride?: string;
+  accentColorOverride?: string;
+  artPathOverride?: string;
+  scaleMultiplier: number;
 }
 
 export interface Tower {
@@ -238,6 +342,8 @@ export interface Projectile {
   progress: number;
   totalDist: number;
   arcHeight: number;
+  /** Optional visual projectile style. */
+  style?: ProjectileStyle;
 }
 
 export interface SpellEffect {
@@ -255,6 +361,8 @@ export interface SpellEffect {
   duration: number;
   color: string;
   accentColor: string;
+  /** Optional visual spell style. */
+  style?: SpellStyle;
 }
 
 export interface FloatingText {
@@ -271,7 +379,16 @@ export interface FloatingText {
 
 export interface VisualBurst {
   id: number;
-  kind: 'puff' | 'dust' | 'slash' | 'ring' | 'boom' | 'spark' | 'confetti';
+  kind:
+    | 'puff'
+    | 'dust'
+    | 'slash'
+    | 'ring'
+    | 'boom'
+    | 'spark'
+    | 'confetti'
+    | 'bounce_ring'
+    | 'shockwave';
   x: number;
   y: number;
   radius: number;
@@ -305,7 +422,10 @@ export interface SimEvent {
     | 'king_wake'
     | 'overtime'
     | 'game_end'
-    | 'ko';
+    | 'ko'
+    | 'charge_hit'
+    | 'summon'
+    | 'transform';
   team?: Team;
   cardId?: string;
   x?: number;

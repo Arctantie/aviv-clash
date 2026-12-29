@@ -10,7 +10,7 @@ function pickBestClusterForSpell(state: GameState): { x: number; y: number; scor
     let score = 0;
     for (const other of state.units) {
       if (other.team !== 'player' || other.hp <= 0) continue;
-      if (Math.hypot(other.x - target.x, other.y - target.y) <= 2.6) {
+      if (Math.hypot(other.x - target.x, other.y - target.y) <= 2.65) {
         score += 1 + other.maxHp / 500;
       }
     }
@@ -23,8 +23,8 @@ function pickBestClusterForSpell(state: GameState): { x: number; y: number; scor
 
 /**
  * Fair CPU opponent managing its own elixir pool and hand cycle.
- * Defends incoming lane threats, pushes when near max elixir, and
- * speeds up slightly during double elixir / overtime.
+ * Defends incoming lane threats, drops Fuel on clumps or weakened towers,
+ * pushes with Peleg/Shaked/Mantsour, and speeds up during double elixir.
  */
 export function updateCpuAi(
   state: GameState,
@@ -57,13 +57,13 @@ export function updateCpuAi(
     const primary = threats[0];
     const laneX = primary.x < WORLD_WIDTH / 2 ? arena.bridgeXs[0] : arena.bridgeXs[1];
 
-    // Consider spell on dense clusters.
-    if (affordable.includes('meteor')) {
+    // Consider Fuel foam ball spell on dense player clusters.
+    if (affordable.includes('fuel')) {
       const cluster = pickBestClusterForSpell(state);
       if (cluster) {
         applyDeployEvent(
           state,
-          { tick: state.tick, team: 'enemy', cardId: 'meteor', x: cluster.x, y: cluster.y },
+          { tick: state.tick, team: 'enemy', cardId: 'fuel', x: cluster.x, y: cluster.y },
           arena
         );
         return;
@@ -71,30 +71,50 @@ export function updateCpuAi(
     }
 
     // Prefer defensive counter cards.
-    const priority = ['turret', 'swarm', 'fighter', 'ranged', 'splasher', 'flyer', 'tank'];
+    const priority = ['yael_army', 'eitan', 'yoni', 'ziv_guy', 'peleg', 'shaked', 'mantsour'];
     const choice = priority.find((id) => affordable.includes(id));
     if (choice) {
-      let x = laneX;
-      let y = choice === 'turret' ? 11.4 : Math.max(5.5, Math.min(13.2, primary.y - 2.2));
-      if (choice === 'turret') {
-        x = primary.x < WORLD_WIDTH / 2 ? 7.3 : 10.7;
-      } else if (choice === 'ranged' || choice === 'splasher') {
-        y = Math.max(4.6, primary.y - 3.6);
+      const x = choice === 'yael_army' ? primary.x : laneX;
+      let y = Math.max(5.5, Math.min(13.2, primary.y - 2.2));
+      if (choice === 'yoni' || choice === 'ziv_guy') {
+        y = Math.max(4.6, primary.y - 3.8);
+      } else if (choice === 'peleg' || choice === 'shaked') {
+        y = 8.4;
       }
       applyDeployEvent(state, { tick: state.tick, team: 'enemy', cardId: choice, x, y }, arena);
       return;
     }
   }
 
-  // 2. Push proactively when near max elixir (or more aggressively in double elixir).
+  // 2. Opportunistically finish a low-HP player tower with Fuel.
+  if (affordable.includes('fuel') && enemy.elixir >= 5.5) {
+    const weakTower = state.towers.find(
+      (t) => t.team === 'player' && t.alive && t.hp <= 190
+    );
+    if (weakTower) {
+      applyDeployEvent(
+        state,
+        { tick: state.tick, team: 'enemy', cardId: 'fuel', x: weakTower.x, y: weakTower.y },
+        arena
+      );
+      return;
+    }
+  }
+
+  // 3. Push proactively when near max elixir (or more aggressively in double elixir).
   const pushThreshold = state.doubleElixir ? 6.2 : 7.8;
   if (enemy.elixir >= pushThreshold) {
     const laneIdx = (state.tick + state.enemyCrowns) % 2;
     const laneX = arena.bridgeXs[laneIdx];
-    const pushOrder = ['tank', 'fighter', 'flyer', 'splasher', 'ranged', 'swarm'];
+    const pushOrder = ['mantsour', 'peleg', 'shaked', 'eitan', 'ziv_guy', 'yoni', 'yael_army'];
     const choice = pushOrder.find((id) => affordable.includes(id));
     if (choice) {
-      const y = choice === 'tank' ? 8.2 : choice === 'ranged' || choice === 'splasher' ? 9.5 : 12.6;
+      const y =
+        choice === 'peleg' || choice === 'shaked'
+          ? 7.8
+          : choice === 'ziv_guy' || choice === 'yoni'
+            ? 9.2
+            : 12.6;
       applyDeployEvent(
         state,
         { tick: state.tick, team: 'enemy', cardId: choice, x: laneX, y },

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { CardDef } from '../engine/types';
 
 interface CardFaceProps {
@@ -88,6 +88,10 @@ export const CardFace: React.FC<CardFaceProps> = ({
   onClick,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [card.artPath]);
 
   return (
     <button

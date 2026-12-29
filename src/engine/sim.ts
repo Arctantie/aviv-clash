@@ -206,16 +206,16 @@ export function createInitialState(
     nextEntityId: 1,
     player: {
       deck: [...DEFAULT_DECK],
-      hand: ['tank', 'fighter', 'ranged', 'meteor'],
-      nextCardId: 'swarm',
+      hand: ['eitan', 'mantsour', 'yoni', 'fuel'],
+      nextCardId: 'peleg',
       queue: [],
       elixir: START_ELIXIR,
       maxElixir: MAX_ELIXIR,
     },
     enemy: {
       deck: [...DEFAULT_DECK],
-      hand: ['tank', 'fighter', 'ranged', 'meteor'],
-      nextCardId: 'swarm',
+      hand: ['eitan', 'mantsour', 'yoni', 'fuel'],
+      nextCardId: 'peleg',
       queue: [],
       elixir: START_ELIXIR,
       maxElixir: MAX_ELIXIR,
@@ -382,7 +382,16 @@ function cycleHand(teamState: TeamHandState, cardId: string): void {
 
 function spawnBurst(
   state: GameState,
-  kind: 'puff' | 'dust' | 'slash' | 'ring' | 'boom' | 'spark' | 'confetti',
+  kind:
+    | 'puff'
+    | 'dust'
+    | 'slash'
+    | 'ring'
+    | 'boom'
+    | 'spark'
+    | 'confetti'
+    | 'bounce_ring'
+    | 'shockwave',
   x: number,
   y: number,
   radius: number,
@@ -480,6 +489,22 @@ function createUnitFromCard(
     walkPhase: phaseOffset * Math.PI * 2,
     recoil: 0,
     lastAttackKind: 'none',
+    weaponStyle: card.weaponStyle,
+    projectileStyle: card.projectileStyle,
+    chargeDistance: 0,
+    isCharging: false,
+    isJumpingRiver: false,
+    jumpProgress: 0,
+    jumpHeight: 0,
+    jumpStartX: clampedX,
+    jumpStartY: clampedY,
+    jumpEndX: clampedX,
+    jumpEndY: clampedY,
+    summonTimer: card.summoner ? (card.summoner.initialDelay ?? card.summoner.cooldown) : 0,
+    summonAnimTimer: 0,
+    transformed: false,
+    transformTimer: 0,
+    scaleMultiplier: 1,
   };
 }
 
@@ -519,6 +544,7 @@ export function applyDeployEvent(
       duration: 0.5,
       color: card.color,
       accentColor: card.accentColor,
+      style: card.spellStyle,
     });
     state.pendingAudioEvents.push({ type: 'spell_cast', team, cardId, x, y });
     return true;
@@ -529,9 +555,25 @@ export function applyDeployEvent(
     let sx = x;
     let sy = y;
     if (count > 1) {
-      const angle = (Math.PI * 2 * i) / count + (team === 'player' ? -Math.PI / 4 : Math.PI / 4);
-      sx += Math.cos(angle) * card.spawnSpread;
-      sy += Math.sin(angle) * card.spawnSpread * 0.85;
+      if (count >= 8) {
+        // Organic concentric swarm cluster (inner + outer ring) for large armies.
+        const innerCount = Math.min(4, Math.floor(count / 3));
+        if (i < innerCount) {
+          const angle = (Math.PI * 2 * i) / innerCount + (team === 'player' ? 0 : Math.PI);
+          sx += Math.cos(angle) * card.spawnSpread * 0.42;
+          sy += Math.sin(angle) * card.spawnSpread * 0.36;
+        } else {
+          const outerIdx = i - innerCount;
+          const outerCount = count - innerCount;
+          const angle = (Math.PI * 2 * outerIdx) / outerCount + 0.35;
+          sx += Math.cos(angle) * card.spawnSpread;
+          sy += Math.sin(angle) * card.spawnSpread * 0.82;
+        }
+      } else {
+        const angle = (Math.PI * 2 * i) / count + (team === 'player' ? -Math.PI / 4 : Math.PI / 4);
+        sx += Math.cos(angle) * card.spawnSpread;
+        sy += Math.sin(angle) * card.spawnSpread * 0.85;
+      }
     }
     const unit = createUnitFromCard(
       state,
@@ -627,6 +669,60 @@ function damageTower(state: GameState, tower: Tower, amount: number): void {
   }
 }
 
+function triggerPhaseTransform(state: GameState, unit: Unit, card: CardDef): void {
+  const tr = card.phaseTransform;
+  if (!tr || unit.transformed) return;
+  unit.transformed = true;
+  unit.transformTimer = 0.55;
+  unit.hitFlash = 0.22;
+
+  if (tr.speedMultiplier) unit.speed *= tr.speedMultiplier;
+  if (tr.damageMultiplier) unit.damage = Math.round(unit.damage * tr.damageMultiplier);
+  if (tr.attackCooldownMultiplier) {
+    unit.attackCooldown *= tr.attackCooldownMultiplier;
+    unit.attackTimer = Math.min(unit.attackTimer, unit.attackCooldown * 0.4);
+  }
+  if (tr.windupTimeMultiplier) unit.windupTime *= tr.windupTimeMultiplier;
+  if (tr.scaleMultiplier) unit.scaleMultiplier *= tr.scaleMultiplier;
+  if (tr.targetType) unit.targetType = tr.targetType;
+  if (tr.bodyColor) unit.bodyColorOverride = tr.bodyColor;
+  if (tr.accentColor) unit.accentColorOverride = tr.accentColor;
+  if (tr.artPath) unit.artPathOverride = tr.artPath;
+  if (tr.visualForm) unit.visualForm = tr.visualForm;
+
+  state.screenShake = Math.max(state.screenShake, 0.32);
+  spawnBurst(
+    state,
+    'shockwave',
+    unit.x,
+    unit.y,
+    unit.radius * 2.55,
+    tr.accentColor ?? '#fbbf24',
+    0.5,
+    { accentColor: tr.bodyColor ?? '#78350f', team: unit.team }
+  );
+  spawnBurst(
+    state,
+    'puff',
+    unit.x,
+    unit.y,
+    unit.radius * 2.0,
+    '#fef3c7',
+    0.45,
+    { accentColor: tr.bodyColor ?? '#92400e', team: unit.team }
+  );
+  if (tr.label) {
+    spawnFloatingText(state, unit.x, unit.y - unit.radius - 0.9, tr.label, '#fde047', 1.25);
+  }
+  state.pendingAudioEvents.push({
+    type: 'transform',
+    team: unit.team,
+    cardId: unit.cardId,
+    x: unit.x,
+    y: unit.y,
+  });
+}
+
 function damageUnit(
   state: GameState,
   unit: Unit,
@@ -653,6 +749,13 @@ function damageUnit(
     '#ffffff',
     dmg >= 150 ? 1.05 : 0.82
   );
+
+  if (unit.hp > 0 && !unit.transformed) {
+    const card = CARD_MAP[unit.cardId];
+    if (card?.phaseTransform && unit.hp / unit.maxHp <= card.phaseTransform.hpThreshold) {
+      triggerPhaseTransform(state, unit, card);
+    }
+  }
 
   if (unit.hp <= 0) {
     unit.hp = 0;
@@ -765,7 +868,8 @@ function getWaypoint(
   targetY: number,
   arena: ArenaTheme
 ): { x: number; y: number } {
-  if (unit.isFlying) {
+  const card = CARD_MAP[unit.cardId];
+  if (unit.isFlying || card?.riverJump) {
     return { x: targetX, y: targetY };
   }
 
@@ -825,12 +929,24 @@ function resolveAttackImpact(state: GameState, unit: Unit): void {
     }
   }
 
+  // Charge trait: double-damage impact on first hit, then reset charge.
+  let hitDamage = unit.damage;
+  let wasChargeHit = false;
+  if (unit.isCharging && card?.charge) {
+    hitDamage = Math.round(unit.damage * card.charge.damageMultiplier);
+    wasChargeHit = true;
+    unit.isCharging = false;
+    unit.chargeDistance = 0;
+  }
+
   if (isRanged) {
-    const startX = unit.x + Math.cos(unit.facingAngle) * unit.radius * 0.7;
-    const startY = unit.y + Math.sin(unit.facingAngle) * unit.radius * 0.7;
+    const muzzleDist = unit.weaponStyle === 'rifle' ? unit.radius * 1.1 : unit.radius * 0.7;
+    const startX = unit.x + Math.cos(unit.facingAngle) * muzzleDist;
+    const startY = unit.y + Math.sin(unit.facingAngle) * muzzleDist;
     const totalDist = Math.max(0.1, dist(startX, startY, tx, ty));
     unit.recoil = 1;
     unit.lastAttackKind = 'ranged';
+    const isTracer = unit.projectileStyle === 'tracer';
     state.projectiles.push({
       id: state.nextEntityId++,
       team: unit.team,
@@ -844,17 +960,26 @@ function resolveAttackImpact(state: GameState, unit: Unit): void {
       targetId: unit.attackTargetId,
       targetIsTower: unit.attackTargetIsTower,
       speed: unit.projectileSpeed,
-      damage: unit.damage,
+      damage: hitDamage,
       splashRadius: unit.splashRadius,
       color: card?.color ?? (unit.team === 'player' ? '#38bdf8' : '#f87171'),
       accentColor: card?.accentColor ?? '#fef08a',
-      radius: unit.splashRadius > 0 ? 0.34 : 0.2,
+      radius: unit.splashRadius > 0 ? 0.34 : isTracer ? 0.14 : 0.2,
       isTowerShot: false,
       progress: 0,
       totalDist,
-      arcHeight: unit.splashRadius > 0 ? Math.min(2.2, totalDist * 0.32) : 0.12,
+      arcHeight: unit.splashRadius > 0 ? Math.min(2.2, totalDist * 0.32) : isTracer ? 0.02 : 0.12,
+      style: unit.projectileStyle,
     });
-    spawnBurst(state, 'spark', startX, startY, 0.35, card?.accentColor ?? '#fde047', 0.16);
+    spawnBurst(
+      state,
+      'spark',
+      startX,
+      startY,
+      isTracer ? 0.42 : 0.35,
+      isTracer ? '#fef08a' : (card?.accentColor ?? '#fde047'),
+      isTracer ? 0.11 : 0.16
+    );
     state.pendingAudioEvents.push({ type: 'hit', team: unit.team, cardId: unit.cardId });
     return;
   }
@@ -866,18 +991,73 @@ function resolveAttackImpact(state: GameState, unit: Unit): void {
     'slash',
     unit.x + Math.cos(unit.facingAngle) * (unit.radius + 0.32),
     unit.y + Math.sin(unit.facingAngle) * (unit.radius + 0.32),
-    unit.radius * 1.45,
-    card?.accentColor ?? '#fef08a',
-    0.22,
+    unit.radius * (wasChargeHit ? 2.0 : 1.45),
+    wasChargeHit ? '#fde047' : (unit.accentColorOverride ?? card?.accentColor ?? '#fef08a'),
+    wasChargeHit ? 0.28 : 0.22,
     { angle: unit.facingAngle, team: unit.team }
   );
 
-  if (targetTower) {
-    damageTower(state, targetTower, unit.damage);
-  } else if (targetUnit) {
-    damageUnit(state, targetUnit, unit.damage, unit.x, unit.knockback);
+  if (wasChargeHit) {
+    spawnBurst(state, 'ring', tx, ty, 1.35, '#facc15', 0.32, { accentColor: '#ffffff' });
+    spawnFloatingText(state, unit.x, unit.y - unit.radius - 0.85, 'CHARGE!', '#fde047', 1.15);
+    state.screenShake = Math.max(state.screenShake, 0.22);
+    state.pendingAudioEvents.push({ type: 'charge_hit', team: unit.team, cardId: unit.cardId });
+  } else {
+    state.pendingAudioEvents.push({ type: 'hit', team: unit.team, cardId: unit.cardId });
   }
-  state.pendingAudioEvents.push({ type: 'hit', team: unit.team, cardId: unit.cardId });
+
+  if (targetTower) {
+    damageTower(state, targetTower, hitDamage);
+  } else if (targetUnit) {
+    damageUnit(state, targetUnit, hitDamage, unit.x, wasChargeHit ? unit.knockback * 1.6 : unit.knockback);
+  }
+}
+
+function spawnSummonWave(state: GameState, summoner: Unit, card: CardDef): void {
+  const s = card.summoner;
+  if (!s) return;
+  const tokenDef = CARD_MAP[s.tokenId];
+  if (!tokenDef) return;
+
+  summoner.summonAnimTimer = 0.38;
+  spawnBurst(
+    state,
+    'ring',
+    summoner.x,
+    summoner.y,
+    summoner.radius * 2.1,
+    card.accentColor,
+    0.36,
+    { accentColor: card.color }
+  );
+
+  const baseAngle = summoner.team === 'player' ? -Math.PI / 2 : Math.PI / 2;
+  for (let i = 0; i < s.count; i++) {
+    const spreadOffset = (i - (s.count - 1) / 2) * 0.9;
+    const ang = baseAngle + spreadOffset;
+    const sx = Math.max(0.8, Math.min(WORLD_WIDTH - 0.8, summoner.x + Math.cos(ang) * s.spread));
+    const sy = Math.max(1.2, Math.min(WORLD_HEIGHT - 1.2, summoner.y + Math.sin(ang) * s.spread * 0.72));
+    const token = createUnitFromCard(
+      state,
+      summoner.team,
+      tokenDef,
+      sx,
+      sy,
+      nextRand(state) * Math.PI * 2
+    );
+    state.units.push(token);
+    spawnBurst(state, 'dust', token.x, token.y + token.radius * 0.25, token.radius * 1.5, '#e0f2fe', 0.28, {
+      team: summoner.team,
+    });
+  }
+
+  state.pendingAudioEvents.push({
+    type: 'summon',
+    team: summoner.team,
+    cardId: summoner.cardId,
+    x: summoner.x,
+    y: summoner.y,
+  });
 }
 
 function updateUnits(state: GameState, dt: number, arena: ArenaTheme): void {
@@ -886,6 +1066,7 @@ function updateUnits(state: GameState, dt: number, arena: ArenaTheme): void {
 
   for (const unit of state.units) {
     if (unit.hp <= 0) continue;
+    const card = CARD_MAP[unit.cardId];
 
     // Timers
     if (unit.spawnTimer > 0) unit.spawnTimer = Math.max(0, unit.spawnTimer - dt);
@@ -893,6 +1074,8 @@ function updateUnits(state: GameState, dt: number, arena: ArenaTheme): void {
     if (unit.hitTilt > 0) unit.hitTilt = Math.max(0, unit.hitTilt - dt);
     if (unit.recoil > 0) unit.recoil = Math.max(0, unit.recoil - dt * 5.2);
     if (unit.attackTimer > 0) unit.attackTimer = Math.max(0, unit.attackTimer - dt);
+    if (unit.summonAnimTimer > 0) unit.summonAnimTimer = Math.max(0, unit.summonAnimTimer - dt);
+    if (unit.transformTimer > 0) unit.transformTimer = Math.max(0, unit.transformTimer - dt);
 
     // Building HP lifetime decay
     if (unit.isBuilding && unit.maxLifetime > 0) {
@@ -905,14 +1088,42 @@ function updateUnits(state: GameState, dt: number, arena: ArenaTheme): void {
       }
     }
 
+    // Summoner trait: periodically spawn helper tokens (e.g. Ziv Guy -> 3 Kaplan protestors)
+    if (card?.summoner && !unit.isJumpingRiver) {
+      unit.summonTimer -= dt;
+      if (unit.summonTimer <= 0) {
+        unit.summonTimer = card.summoner.cooldown;
+        spawnSummonWave(state, unit, card);
+      }
+    }
+
+    // Active river jump interpolation
+    if (unit.isJumpingRiver && card?.riverJump) {
+      const jumpDist = Math.max(0.5, Math.hypot(unit.jumpEndX - unit.jumpStartX, unit.jumpEndY - unit.jumpStartY));
+      const jumpSpeed = unit.speed * (card.riverJump.speedMultiplier ?? 1.15);
+      unit.jumpProgress = Math.min(1, unit.jumpProgress + (jumpSpeed * dt) / jumpDist);
+      unit.x = unit.jumpStartX + (unit.jumpEndX - unit.jumpStartX) * unit.jumpProgress;
+      unit.y = unit.jumpStartY + (unit.jumpEndY - unit.jumpStartY) * unit.jumpProgress;
+      unit.jumpHeight = Math.sin(unit.jumpProgress * Math.PI) * card.riverJump.arcHeight;
+      unit.facingAngle = Math.atan2(unit.jumpEndY - unit.jumpStartY, unit.jumpEndX - unit.jumpStartX);
+      if (Math.cos(unit.facingAngle) > 0.15) unit.facingDir = 1;
+      else if (Math.cos(unit.facingAngle) < -0.15) unit.facingDir = -1;
+      if (unit.jumpProgress >= 1) {
+        unit.isJumpingRiver = false;
+        unit.jumpHeight = 0;
+        spawnBurst(state, 'dust', unit.x, unit.y + unit.radius * 0.35, unit.radius * 1.5, '#fef3c7', 0.3);
+      }
+      continue;
+    }
+
     const target = findBestTarget(state, unit);
     unit.vx = 0;
     unit.vy = 0;
 
     if (unit.attackActive) {
-      const cycleDur = Math.max(0.28, Math.min(unit.attackCooldown * 0.92, unit.windupTime + 0.3));
+      const cycleDur = Math.max(0.2, Math.min(unit.attackCooldown * 0.92, unit.windupTime + 0.3));
       unit.attackProgress += dt / cycleDur;
-      const impactFrac = Math.max(0.28, Math.min(0.62, unit.windupTime / cycleDur));
+      const impactFrac = Math.max(0.25, Math.min(0.62, unit.windupTime / cycleDur));
       if (!unit.attackDealt && unit.attackProgress >= impactFrac) {
         unit.attackDealt = true;
         resolveAttackImpact(state, unit);
@@ -951,14 +1162,52 @@ function updateUnits(state: GameState, dt: number, arena: ArenaTheme): void {
       } else if (!unit.isBuilding) {
         const wp = getWaypoint(unit, target.x, target.y, arena);
         const wpAngle = Math.atan2(wp.y - unit.y, wp.x - unit.x);
-        unit.vx = Math.cos(wpAngle) * unit.speed;
-        unit.vy = Math.sin(wpAngle) * unit.speed;
-        unit.x += unit.vx * dt;
-        unit.y += unit.vy * dt;
+        const moveSpeed = unit.isCharging && card?.charge
+          ? unit.speed * card.charge.speedMultiplier
+          : unit.speed;
+        const stepX = Math.cos(wpAngle) * moveSpeed * dt;
+        const stepY = Math.sin(wpAngle) * moveSpeed * dt;
+
+        // River Jumper trait: leap straight across the river when entering the bank!
+        if (card?.riverJump && !unit.isFlying) {
+          const nextY = unit.y + stepY;
+          const onBridge = arena.bridgeXs.some(
+            (bx) => Math.abs(unit.x - bx) <= arena.bridgeWidth / 2 - unit.radius * 0.25
+          );
+          const crossingNorthToSouth = unit.y <= riverTop - unit.radius * 0.25 && nextY > riverTop - unit.radius * 0.45;
+          const crossingSouthToNorth = unit.y >= riverBottom + unit.radius * 0.25 && nextY < riverBottom + unit.radius * 0.45;
+          if (!onBridge && (crossingNorthToSouth || crossingSouthToNorth)) {
+            unit.isJumpingRiver = true;
+            unit.jumpProgress = 0;
+            unit.jumpHeight = 0;
+            unit.jumpStartX = unit.x;
+            unit.jumpStartY = unit.y;
+            unit.jumpEndX = Math.max(0.9, Math.min(WORLD_WIDTH - 0.9, unit.x + Math.cos(wpAngle) * 0.6));
+            unit.jumpEndY = crossingNorthToSouth
+              ? riverBottom + unit.radius * 0.65
+              : riverTop - unit.radius * 0.65;
+            spawnBurst(state, 'dust', unit.x, unit.y + unit.radius * 0.3, unit.radius * 1.3, '#fef3c7', 0.25);
+            continue;
+          }
+        }
+
+        unit.vx = Math.cos(wpAngle) * moveSpeed;
+        unit.vy = Math.sin(wpAngle) * moveSpeed;
+        unit.x += stepX;
+        unit.y += stepY;
         unit.facingAngle = wpAngle;
         if (Math.cos(wpAngle) > 0.15) unit.facingDir = 1;
         else if (Math.cos(wpAngle) < -0.15) unit.facingDir = -1;
-        unit.walkPhase += dt * (4.2 + unit.speed * 1.9);
+        unit.walkPhase += dt * (4.2 + moveSpeed * 1.9);
+
+        // Charge trait: accumulate continuous travel distance until charging!
+        if (card?.charge && !unit.isCharging) {
+          unit.chargeDistance += Math.hypot(stepX, stepY);
+          if (unit.chargeDistance >= card.charge.triggerDistance) {
+            unit.isCharging = true;
+            spawnBurst(state, 'ring', unit.x, unit.y, unit.radius * 1.65, '#facc15', 0.26);
+          }
+        }
       }
     }
   }
@@ -967,10 +1216,10 @@ function updateUnits(state: GameState, dt: number, arena: ArenaTheme): void {
   const n = state.units.length;
   for (let i = 0; i < n; i++) {
     const a = state.units[i];
-    if (a.hp <= 0) continue;
+    if (a.hp <= 0 || a.isJumpingRiver) continue;
     for (let j = i + 1; j < n; j++) {
       const b = state.units[j];
-      if (b.hp <= 0) continue;
+      if (b.hp <= 0 || b.isJumpingRiver) continue;
       if (a.isFlying !== b.isFlying) continue;
       const dx = b.x - a.x;
       const dy = b.y - a.y;
@@ -1010,7 +1259,7 @@ function updateUnits(state: GameState, dt: number, arena: ArenaTheme): void {
       }
     }
 
-    if (!unit.isFlying) {
+    if (!unit.isFlying && !unit.isJumpingRiver) {
       const onBridge = arena.bridgeXs.some(
         (bx) => Math.abs(unit.x - bx) <= arena.bridgeWidth / 2 - unit.radius * 0.25
       );
@@ -1166,9 +1415,21 @@ function updateSpells(state: GameState, dt: number): void {
           damageTower(state, t, s.damage * s.towerDamageMultiplier);
         }
       }
-      spawnBurst(state, 'boom', s.x, s.y, s.radius * 1.15, s.color, 0.48, {
-        accentColor: s.accentColor,
-      });
+      if (s.style === 'foam_ball') {
+        spawnBurst(state, 'bounce_ring', s.x, s.y, s.radius * 1.15, s.color, 0.56, {
+          accentColor: '#ffffff',
+        });
+        spawnBurst(state, 'dust', s.x, s.y, s.radius * 1.05, '#fef9c3', 0.48, {
+          accentColor: s.accentColor,
+        });
+        spawnBurst(state, 'boom', s.x, s.y, s.radius * 0.95, s.accentColor, 0.42, {
+          accentColor: s.color,
+        });
+      } else {
+        spawnBurst(state, 'boom', s.x, s.y, s.radius * 1.15, s.color, 0.48, {
+          accentColor: s.accentColor,
+        });
+      }
       state.screenShake = Math.max(state.screenShake, 0.4);
       state.pendingAudioEvents.push({ type: 'spell_impact', team: s.team, cardId: s.cardId, x: s.x, y: s.y });
     }

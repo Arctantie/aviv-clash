@@ -63,6 +63,9 @@ export class ArenaRenderer {
     }
     for (const c of cards) {
       this.getImage(c.artPath);
+      if (c.phaseTransform?.artPath) {
+        this.getImage(c.phaseTransform.artPath);
+      }
     }
   }
 
@@ -691,19 +694,22 @@ export class ArenaRenderer {
     const isPlayer = u.team === 'player';
     const teamColor = isPlayer ? '#2563eb' : '#dc2626';
     const teamLight = isPlayer ? '#60a5fa' : '#f87171';
-    const accent = card?.accentColor ?? '#fde047';
-    const robeColor = card?.color ?? teamColor;
-    const headImg = this.getImage(card?.artPath);
+    const isApe = u.visualForm === 'ape';
+    const accent = u.accentColorOverride ?? card?.accentColor ?? '#fde047';
+    const robeColor = u.bodyColorOverride ?? card?.color ?? teamColor;
+    const overrideImg = this.getImage(u.artPathOverride);
+    const headImg = isApe ? overrideImg : (overrideImg ?? this.getImage(card?.artPath));
 
     const speed = Math.hypot(u.vx, u.vy);
-    const isMoving = speed > 0.15;
+    const isMoving = speed > 0.15 || u.isJumpingRiver;
 
-    // Elastic spawn pop-in scale.
+    // Elastic spawn pop-in scale + brief transform pop.
     let spawnScale = 1;
     if (u.spawnTimer > 0) {
       const p = 1 - u.spawnTimer / u.spawnDuration;
       spawnScale = p < 0.7 ? (p / 0.7) * 1.18 : 1.18 - ((p - 0.7) / 0.3) * 0.18;
     }
+    const transformPop = u.transformTimer > 0 ? 1 + Math.sin((u.transformTimer / 0.55) * Math.PI) * 0.28 : 1;
 
     // 3-beat attack curve: wind-up -> lunge/swing -> recover.
     let attackWind = 0; // -1 pullback .. +1 lunge
@@ -725,30 +731,39 @@ export class ArenaRenderer {
       }
     }
 
-    // Walk / idle motion.
-    const stride = isMoving ? Math.sin(u.walkPhase) : 0;
-    const bob = isMoving
-      ? Math.abs(Math.sin(u.walkPhase)) * 0.11
-      : Math.sin(elapsed * 3.2 + u.animPhase) * 0.04;
+    // Walk / idle / jump motion.
+    const stride = u.isJumpingRiver ? 0.65 : isMoving ? Math.sin(u.walkPhase) : 0;
+    const bob = u.isJumpingRiver
+      ? 0
+      : isMoving
+        ? Math.abs(Math.sin(u.walkPhase)) * 0.11
+        : Math.sin(elapsed * 3.2 + u.animPhase) * 0.04;
     const flyHover = u.isFlying ? 0.85 + Math.sin(elapsed * 5.2 + u.animPhase) * 0.16 : 0;
-    const squashX = isMoving ? 1 + Math.sin(u.walkPhase * 2) * 0.05 : 1 + Math.sin(elapsed * 3.2 + u.animPhase) * 0.02;
+    const jumpLift = u.jumpHeight;
+    const totalLift = flyHover + jumpLift;
+    const squashX = isMoving
+      ? 1 + Math.sin(u.walkPhase * 2) * 0.05
+      : 1 + Math.sin(elapsed * 3.2 + u.animPhase) * 0.02;
     const squashY = 1 / squashX;
+    const chargeLean = u.isCharging ? u.facingDir * 0.22 : 0;
     const tilt =
       (isMoving ? Math.sin(u.walkPhase) * 0.08 + u.facingDir * 0.06 : 0) +
+      chargeLean +
       (u.hitTilt > 0 ? u.hitTiltDir * (u.hitTilt / 0.18) * 0.26 : 0) +
       attackWind * 0.14 * u.facingDir;
 
-    const scale = u.radius * 1.85 * spawnScale;
+    const scale = u.radius * 1.85 * spawnScale * u.scaleMultiplier * transformPop;
 
-    // Ground shadow (offset further down for flyers).
+    // Ground shadow (expands slightly during river hop / shrinks offset for flyers).
     ctx.save();
-    ctx.fillStyle = u.isFlying ? 'rgba(15, 23, 42, 0.2)' : 'rgba(15, 23, 42, 0.28)';
+    const shadowScale = u.isJumpingRiver ? 1 + u.jumpHeight * 0.22 : 1;
+    ctx.fillStyle = u.isFlying || u.isJumpingRiver ? 'rgba(15, 23, 42, 0.22)' : 'rgba(15, 23, 42, 0.28)';
     ctx.beginPath();
     ctx.ellipse(
       u.x + 0.04,
       u.y + (u.isFlying ? 0.55 : u.radius * 0.5),
-      u.radius * (u.isFlying ? 0.82 : 0.96),
-      u.radius * (u.isFlying ? 0.34 : 0.44),
+      u.radius * (u.isFlying ? 0.82 : 0.96) * shadowScale,
+      u.radius * (u.isFlying ? 0.34 : 0.44) * shadowScale,
       0,
       0,
       Math.PI * 2
@@ -756,13 +771,49 @@ export class ArenaRenderer {
     ctx.fill();
     ctx.restore();
 
+    // Eitan / Charge speed trail behind unit while charging.
+    if (u.isCharging) {
+      ctx.save();
+      const bx = -Math.cos(u.facingAngle);
+      const by = -Math.sin(u.facingAngle);
+      const px = -by;
+      const py = bx;
+      ctx.strokeStyle = '#fde047';
+      ctx.lineCap = 'round';
+      ctx.globalAlpha = 0.82;
+      for (const offset of [-0.35, 0, 0.35]) {
+        const len = offset === 0 ? 1.15 : 0.78;
+        const sx = u.x + px * offset;
+        const sy = u.y - totalLift - bob + py * offset;
+        ctx.lineWidth = offset === 0 ? 0.12 : 0.08;
+        ctx.beginPath();
+        ctx.moveTo(sx + bx * 0.3, sy + by * 0.3);
+        ctx.lineTo(sx + bx * (0.3 + len), sy + by * (0.3 + len));
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Brief summon aura ring under Ziv Guy when spawning protestors.
+    if (u.summonAnimTimer > 0) {
+      const p = 1 - u.summonAnimTimer / 0.38;
+      ctx.save();
+      ctx.strokeStyle = accent;
+      ctx.globalAlpha = Math.max(0, 1 - p);
+      ctx.lineWidth = 0.11;
+      ctx.beginPath();
+      ctx.ellipse(u.x, u.y + 0.12, u.radius * (1.1 + p * 1.4), u.radius * (0.55 + p * 0.7), 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     ctx.save();
-    ctx.translate(u.x, u.y - flyHover - bob);
+    ctx.translate(u.x, u.y - totalLift - bob);
 
     if (u.puppetStyle === 'building') {
       this.drawTurretPuppet(ctx, u, teamColor, teamLight, accent, scale, spawnScale);
       ctx.restore();
-      this.drawUnitHpBar(ctx, u, flyHover + 0.15);
+      this.drawUnitHpBar(ctx, u, totalLift + 0.15);
       return;
     }
 
@@ -779,8 +830,18 @@ export class ArenaRenderer {
     ctx.lineCap = 'round';
 
     const hitWhite = u.hitFlash > 0;
-    const bodyFill = hitWhite ? '#ffffff' : u.puppetStyle === 'splasher' ? robeColor : teamColor;
-    const bodyHighlight = hitWhite ? '#ffffff' : teamLight;
+    const bodyFill = hitWhite
+      ? '#ffffff'
+      : u.bodyColorOverride
+        ? u.bodyColorOverride
+        : u.puppetStyle === 'splasher'
+          ? robeColor
+          : teamColor;
+    const bodyHighlight = hitWhite
+      ? '#ffffff'
+      : isApe
+        ? '#b45309'
+        : teamLight;
 
     // Wings for flyer (behind body).
     if (u.puppetStyle === 'flyer') {
@@ -801,9 +862,9 @@ export class ArenaRenderer {
     // Legs (skip for flyer).
     if (!u.isFlying) {
       const legSpread = u.puppetStyle === 'tank' ? 0.22 : 0.16;
-      const legW = u.puppetStyle === 'tank' ? 0.2 : 0.14;
+      const legW = u.puppetStyle === 'tank' ? (isApe ? 0.24 : 0.2) : 0.14;
       const legH = u.puppetStyle === 'swarm' ? 0.22 : 0.32;
-      ctx.fillStyle = hitWhite ? '#ffffff' : '#334155';
+      ctx.fillStyle = hitWhite ? '#ffffff' : isApe ? '#451a03' : '#334155';
       // Back leg
       ctx.save();
       ctx.translate(-legSpread, 0.18);
@@ -823,7 +884,30 @@ export class ArenaRenderer {
     }
 
     // Torso silhouette per archetype.
-    if (u.puppetStyle === 'tank') {
+    if (isApe) {
+      // Bulkier feral Ape torso with hunched broad shoulders + fur chest accent.
+      ctx.fillStyle = hitWhite ? '#ffffff' : bodyFill;
+      this.roundRect(ctx, -0.56, -0.34, 1.12, 0.66, 0.28);
+      ctx.fill();
+      ctx.stroke();
+      // Fur shoulder tufts
+      ctx.fillStyle = hitWhite ? '#ffffff' : '#572808';
+      ctx.beginPath();
+      ctx.arc(-0.4, -0.22, 0.22, 0, Math.PI * 2);
+      ctx.arc(0.4, -0.22, 0.22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Amber chest fur patch
+      ctx.fillStyle = hitWhite ? '#ffffff' : '#d97706';
+      this.roundRect(ctx, -0.24, -0.14, 0.48, 0.34, 0.14);
+      ctx.fill();
+      // Team sash badge dot so ownership stays crystal clear.
+      ctx.fillStyle = teamColor;
+      ctx.beginPath();
+      ctx.arc(0, 0.14, 0.12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (u.puppetStyle === 'tank') {
       ctx.fillStyle = bodyFill;
       this.roundRect(ctx, -0.44, -0.28, 0.88, 0.58, 0.22);
       ctx.fill();
@@ -832,7 +916,7 @@ export class ArenaRenderer {
       ctx.fillStyle = bodyHighlight;
       this.roundRect(ctx, -0.34, -0.22, 0.28, 0.42, 0.12);
       ctx.fill();
-      // Heavy shield in front
+      // Heavy gauntlet/shield accent
       ctx.fillStyle = hitWhite ? '#ffffff' : accent;
       this.roundRect(ctx, 0.22, -0.26, 0.3, 0.58, 0.12);
       ctx.fill();
@@ -869,22 +953,22 @@ export class ArenaRenderer {
 
     // Back arm.
     ctx.save();
-    ctx.translate(-0.28, -0.08);
+    ctx.translate(isApe ? -0.44 : -0.28, -0.08);
     ctx.rotate(stride * 0.55);
     ctx.fillStyle = hitWhite ? '#ffffff' : bodyHighlight;
-    this.roundRect(ctx, -0.09, -0.06, 0.18, 0.3, 0.09);
+    this.roundRect(ctx, -0.09, -0.06, isApe ? 0.24 : 0.18, isApe ? 0.42 : 0.3, 0.09);
     ctx.fill();
     ctx.stroke();
     ctx.restore();
 
-    // Head portrait (custom PNG cropped inside rounded head, or stylized face fallback).
-    const headR = u.puppetStyle === 'swarm' ? 0.38 : u.puppetStyle === 'tank' ? 0.3 : 0.32;
-    const headY = u.puppetStyle === 'tank' ? -0.52 : -0.46;
+    // Head portrait (custom PNG cropped inside rounded head, or procedural ape / stylized face fallback).
+    const headR = u.puppetStyle === 'swarm' ? 0.38 : u.puppetStyle === 'tank' ? (isApe ? 0.36 : 0.32) : 0.34;
+    const headY = u.puppetStyle === 'tank' ? -0.54 : -0.48;
     ctx.save();
     ctx.translate(0, headY);
     ctx.beginPath();
     ctx.arc(0, 0, headR, 0, Math.PI * 2);
-    ctx.fillStyle = hitWhite ? '#ffffff' : '#fde68a';
+    ctx.fillStyle = hitWhite ? '#ffffff' : isApe ? '#78350f' : '#fde68a';
     ctx.fill();
     ctx.save();
     ctx.clip();
@@ -892,6 +976,28 @@ export class ArenaRenderer {
       // Unflip head image so faces/initials aren't mirrored!
       ctx.scale(u.facingDir, 1);
       ctx.drawImage(headImg, -headR, -headR, headR * 2, headR * 2);
+    } else if (!hitWhite && isApe) {
+      // Procedural cartoony feral Ape head fallback.
+      ctx.fillStyle = '#451a03';
+      ctx.fillRect(-headR, -headR, headR * 2, headR * 0.9);
+      // Lighter snout muzzle
+      ctx.fillStyle = '#d97706';
+      ctx.beginPath();
+      ctx.ellipse(0, headR * 0.36, headR * 0.72, headR * 0.46, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Glowing angry eyes
+      ctx.fillStyle = '#fde047';
+      ctx.beginPath();
+      ctx.arc(-headR * 0.28, -headR * 0.06, 0.075, 0, Math.PI * 2);
+      ctx.arc(headR * 0.28, -headR * 0.06, 0.075, 0, Math.PI * 2);
+      ctx.fill();
+      // Feral open mouth with fangs
+      ctx.fillStyle = '#1e293b';
+      this.roundRect(ctx, -headR * 0.4, headR * 0.16, headR * 0.8, headR * 0.34, 0.08);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-headR * 0.28, headR * 0.17, 0.07, 0.12);
+      ctx.fillRect(headR * 0.21, headR * 0.17, 0.07, 0.12);
     } else if (!hitWhite) {
       // Stylized cartoony face fallback.
       ctx.fillStyle = card?.color ?? '#fbbf24';
@@ -910,13 +1016,14 @@ export class ArenaRenderer {
     ctx.restore();
     // Crisp dark outline around head.
     ctx.lineWidth = 0.09;
-    ctx.strokeStyle = OUTLINE;
+    ctx.strokeStyle = isApe && !hitWhite ? '#fbbf24' : OUTLINE;
     ctx.beginPath();
     ctx.arc(0, 0, headR, 0, Math.PI * 2);
     ctx.stroke();
     // Team headband / cap badge dot.
     if (!hitWhite) {
       ctx.fillStyle = teamColor;
+      ctx.strokeStyle = OUTLINE;
       ctx.beginPath();
       ctx.arc(-headR * 0.62, -headR * 0.56, 0.11, 0, Math.PI * 2);
       ctx.fill();
@@ -924,64 +1031,163 @@ export class ArenaRenderer {
     }
     ctx.restore();
 
-    // Front arm + weapon/tool per archetype with 3-beat swing or recoil.
+    // Front arm + weapon/tool per weaponStyle (falls back to puppetStyle).
+    const weapon = u.weaponStyle ?? (
+      u.puppetStyle === 'fighter'
+        ? 'sword'
+        : u.puppetStyle === 'ranged'
+          ? 'rifle'
+          : u.puppetStyle === 'splasher'
+            ? 'staff'
+            : u.puppetStyle === 'swarm'
+              ? 'sword'
+              : 'fist'
+    );
+
     ctx.save();
-    ctx.translate(0.28, -0.06);
+    ctx.translate(isApe ? 0.44 : 0.28, -0.06);
     const kick = u.recoil * 0.18;
-    if (u.puppetStyle === 'fighter') {
-      ctx.rotate(-0.4 + stride * -0.45 + swingArc);
-      // Arm
+    if (weapon === 'lance') {
+      // Eitan's striped royal lance — angled straight forward when charging!
+      const lanceRot = u.isCharging ? 1.38 : -0.25 + stride * -0.25 + swingArc;
+      ctx.rotate(lanceRot);
+      // Hand
       ctx.fillStyle = bodyHighlight;
-      this.roundRect(ctx, -0.08, -0.08, 0.2, 0.26, 0.08);
+      this.roundRect(ctx, -0.08, -0.08, 0.2, 0.22, 0.08);
       ctx.fill();
       ctx.stroke();
-      // Cartoony sword/bat
-      ctx.fillStyle = '#e2e8f0';
-      this.roundRect(ctx, 0.08, -0.58, 0.16, 0.58, 0.07);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = accent;
-      this.roundRect(ctx, 0.0, -0.08, 0.32, 0.11, 0.04);
-      ctx.fill();
-      ctx.stroke();
-    } else if (u.puppetStyle === 'ranged') {
-      ctx.rotate(swingArc * 0.15 - u.recoil * 0.2);
-      ctx.translate(-kick, 0);
-      // Blaster / bow
-      ctx.fillStyle = '#334155';
-      this.roundRect(ctx, -0.04, -0.1, 0.48, 0.2, 0.08);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = accent;
+      // Cone guard
+      ctx.fillStyle = '#facc15';
       ctx.beginPath();
-      ctx.arc(0.42, 0, 0.1, 0, Math.PI * 2);
+      ctx.moveTo(0.06, -0.04);
+      ctx.lineTo(-0.08, -0.14);
+      ctx.lineTo(0.24, -0.14);
+      ctx.closePath();
       ctx.fill();
       ctx.stroke();
-    } else if (u.puppetStyle === 'splasher') {
-      ctx.rotate(-0.2 + swingArc * 0.45);
-      // Glowing staff
+      // Striped shaft
+      ctx.fillStyle = '#2563eb';
+      ctx.beginPath();
+      ctx.moveTo(-0.03, -0.12);
+      ctx.lineTo(0.19, -0.12);
+      ctx.lineTo(0.08, -0.98);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Gold tip gleam
+      ctx.fillStyle = u.isCharging ? '#fef08a' : '#facc15';
+      ctx.beginPath();
+      ctx.moveTo(0.03, -0.68);
+      ctx.lineTo(0.13, -0.68);
+      ctx.lineTo(0.08, -1.06);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (weapon === 'hammer') {
+      // Mantsour's chunky war hammer.
+      ctx.rotate(-0.35 + stride * -0.45 + swingArc);
       ctx.fillStyle = '#78350f';
-      this.roundRect(ctx, 0.02, -0.52, 0.12, 0.72, 0.05);
+      this.roundRect(ctx, 0.02, -0.52, 0.11, 0.62, 0.04);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = '#e879f9';
-      ctx.beginPath();
-      ctx.arc(0.08, -0.58, 0.19, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    } else if (u.puppetStyle === 'tank') {
-      ctx.rotate(swingArc * 0.65 - stride * 0.35);
-      ctx.fillStyle = bodyHighlight;
-      ctx.beginPath();
-      ctx.arc(0.18, 0.12, 0.18, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    } else if (u.puppetStyle === 'swarm') {
-      ctx.rotate(swingArc * 0.85 - stride * 0.6);
       ctx.fillStyle = '#94a3b8';
-      this.roundRect(ctx, 0.04, -0.28, 0.11, 0.32, 0.05);
+      this.roundRect(ctx, -0.14, -0.66, 0.44, 0.26, 0.07);
       ctx.fill();
       ctx.stroke();
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(-0.04, -0.65, 0.08, 0.24);
+      ctx.fillRect(0.12, -0.65, 0.08, 0.24);
+    } else if (weapon === 'rifle') {
+      // Yoni's cartoony M-16 rifle with dark silhouette + carry handle + muzzle flash.
+      ctx.rotate(swingArc * 0.1 - u.recoil * 0.18);
+      ctx.translate(-kick, 0);
+      // Stock
+      ctx.fillStyle = '#1f2937';
+      this.roundRect(ctx, -0.22, -0.06, 0.24, 0.14, 0.04);
+      ctx.fill();
+      ctx.stroke();
+      // Receiver + handguard
+      ctx.fillStyle = '#111827';
+      this.roundRect(ctx, -0.02, -0.11, 0.42, 0.18, 0.05);
+      ctx.fill();
+      ctx.stroke();
+      // Carry handle
+      ctx.fillStyle = '#374151';
+      this.roundRect(ctx, 0.04, -0.2, 0.22, 0.09, 0.03);
+      ctx.fill();
+      ctx.stroke();
+      // Curved magazine
+      ctx.fillStyle = '#334155';
+      this.roundRect(ctx, 0.14, 0.05, 0.09, 0.22, 0.03);
+      ctx.fill();
+      ctx.stroke();
+      // Barrel
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0.38, -0.06, 0.3, 0.07);
+      // Snappy muzzle flash on fire!
+      if (u.recoil > 0.42) {
+        const flashR = 0.22 + (u.recoil - 0.42) * 0.3;
+        ctx.fillStyle = '#fef08a';
+        ctx.beginPath();
+        ctx.moveTo(0.68, -0.025);
+        ctx.lineTo(0.68 + flashR, -0.16);
+        ctx.lineTo(0.68 + flashR * 0.55, -0.025);
+        ctx.lineTo(0.68 + flashR * 1.15, 0.0);
+        ctx.lineTo(0.68 + flashR * 0.55, 0.04);
+        ctx.lineTo(0.68 + flashR, 0.16);
+        ctx.closePath();
+        ctx.fill();
+      }
+    } else if (weapon === 'staff') {
+      // Ziv Guy's megaphone-orb staff.
+      ctx.rotate(-0.2 + swingArc * 0.45);
+      ctx.fillStyle = '#78350f';
+      this.roundRect(ctx, 0.02, -0.56, 0.12, 0.76, 0.05);
+      ctx.fill();
+      ctx.stroke();
+      // Mini megaphone cone on staff
+      ctx.fillStyle = '#e2e8f0';
+      ctx.beginPath();
+      ctx.moveTo(0.08, -0.44);
+      ctx.lineTo(0.34, -0.58);
+      ctx.lineTo(0.34, -0.32);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Glowing cyan orb
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(0.08, -0.62, 0.18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (weapon === 'sign') {
+      // Mini Kaplan protestor carrying a tiny cartoony protest sign!
+      ctx.rotate(-0.18 + swingArc * 0.7 - stride * 0.45);
+      ctx.fillStyle = '#78350f';
+      this.roundRect(ctx, 0.05, -0.52, 0.08, 0.62, 0.03);
+      ctx.fill();
+      ctx.stroke();
+      // Placard banner
+      ctx.fillStyle = '#f8fafc';
+      this.roundRect(ctx, -0.22, -0.84, 0.62, 0.36, 0.05);
+      ctx.fill();
+      ctx.stroke();
+      // Simple blue protest stripes on the sign
+      ctx.fillStyle = '#0284c7';
+      ctx.fillRect(-0.14, -0.76, 0.46, 0.06);
+      ctx.fillRect(-0.14, -0.6, 0.3, 0.06);
+    } else if (weapon === 'sword') {
+      ctx.rotate(u.puppetStyle === 'swarm' ? swingArc * 0.85 - stride * 0.6 : -0.4 + stride * -0.45 + swingArc);
+      ctx.fillStyle = '#e2e8f0';
+      this.roundRect(ctx, 0.04, -0.38, 0.13, 0.42, 0.05);
+      ctx.fill();
+      ctx.stroke();
+      if (u.puppetStyle !== 'swarm') {
+        ctx.fillStyle = accent;
+        this.roundRect(ctx, -0.02, -0.06, 0.26, 0.1, 0.04);
+        ctx.fill();
+        ctx.stroke();
+      }
     } else if (u.puppetStyle === 'flyer') {
       ctx.translate(-kick, 0);
       ctx.fillStyle = accent;
@@ -989,12 +1195,20 @@ export class ArenaRenderer {
       ctx.arc(0.28, 0.02, 0.14, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+    } else {
+      // Heavy fist (Peleg / Shaked / Ape)
+      ctx.rotate(swingArc * 0.65 - stride * 0.35);
+      ctx.fillStyle = hitWhite ? '#ffffff' : isApe ? '#572808' : bodyHighlight;
+      ctx.beginPath();
+      ctx.arc(0.18, 0.12, isApe ? 0.26 : 0.19, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
     }
     ctx.restore();
 
     ctx.restore();
 
-    this.drawUnitHpBar(ctx, u, flyHover + 0.05);
+    this.drawUnitHpBar(ctx, u, totalLift + 0.05);
   }
 
   private drawTurretPuppet(
@@ -1107,6 +1321,28 @@ export class ArenaRenderer {
 
   private drawProjectile(ctx: CanvasRenderingContext2D, p: Projectile): void {
     const arcLift = Math.sin(p.progress * Math.PI) * p.arcHeight;
+    if (p.style === 'tracer') {
+      const ang = Math.atan2(p.targetY - p.startY, p.targetX - p.startX);
+      ctx.save();
+      ctx.translate(p.x, p.y - arcLift);
+      ctx.rotate(ang);
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 0.14;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-0.55, 0);
+      ctx.lineTo(0.22, 0);
+      ctx.stroke();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 0.06;
+      ctx.beginPath();
+      ctx.moveTo(-0.18, 0);
+      ctx.lineTo(0.22, 0);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
     ctx.save();
     // Tiny ground shadow
     ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
@@ -1136,20 +1372,33 @@ export class ArenaRenderer {
     const p = Math.min(1, s.elapsed / s.delay);
     ctx.save();
     ctx.translate(s.x, s.y);
+
+    // Outer AoE ring
     ctx.fillStyle =
-      s.team === 'player' ? 'rgba(249, 115, 22, 0.22)' : 'rgba(239, 68, 68, 0.24)';
+      s.style === 'foam_ball'
+        ? 'rgba(250, 204, 21, 0.18)'
+        : s.team === 'player'
+          ? 'rgba(249, 115, 22, 0.22)'
+          : 'rgba(239, 68, 68, 0.24)';
     ctx.strokeStyle = s.color;
-    ctx.lineWidth = 0.11;
+    ctx.lineWidth = 0.12;
     ctx.beginPath();
     ctx.arc(0, 0, s.radius, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
+    // Shrinking ground shadow telegraph inside the AoE for foam_ball / meteor.
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.28)';
+    const shadowR = Math.max(0.32, s.radius * 0.8 * (1 - p * 0.65));
+    ctx.beginPath();
+    ctx.ellipse(0, 0.12, shadowR, shadowR * 0.56, 0, 0, Math.PI * 2);
+    ctx.fill();
+
     // Shrinking inner telegraph ring.
     ctx.strokeStyle = s.accentColor;
-    ctx.lineWidth = 0.09;
+    ctx.lineWidth = 0.1;
     ctx.beginPath();
-    ctx.arc(0, 0, Math.max(0.2, s.radius * (1 - p)), 0, Math.PI * 2);
+    ctx.arc(0, 0, Math.max(0.22, s.radius * (1 - p)), 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
   }
@@ -1157,13 +1406,57 @@ export class ArenaRenderer {
   private drawFallingSpell(ctx: CanvasRenderingContext2D, s: SpellEffect): void {
     if (s.impacted) return;
     const p = Math.min(1, s.elapsed / s.delay);
-    const startY = s.y - 10;
-    const startX = s.x + (s.team === 'player' ? -3 : 3);
+    const startY = s.y - 11.5;
+    const startX = s.x + (s.team === 'player' ? -2.2 : 2.2);
+    const easeP = p * p;
     const mx = startX + (s.x - startX) * p;
-    const my = startY + (s.y - startY) * p;
+    const my = startY + (s.y - startY) * easeP;
 
     ctx.save();
-    // Tail
+    if (s.style === 'foam_ball') {
+      // Fiery smoke trail behind giant falling foam ball.
+      ctx.strokeStyle = '#fb923c';
+      ctx.lineWidth = 1.05;
+      ctx.lineCap = 'round';
+      ctx.globalAlpha = 0.55;
+      ctx.beginPath();
+      ctx.moveTo(mx, my);
+      ctx.lineTo(mx + (s.team === 'player' ? -0.8 : 0.8), my - 2.6);
+      ctx.stroke();
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 0.58;
+      ctx.beginPath();
+      ctx.moveTo(mx, my);
+      ctx.lineTo(mx + (s.team === 'player' ? -0.45 : 0.45), my - 1.6);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+
+      // Oversized textured yellow foam ball!
+      const ballR = 0.92 + p * 0.25;
+      ctx.fillStyle = '#facc15';
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = 0.14;
+      ctx.beginPath();
+      ctx.arc(mx, my, ballR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Gloss highlight & subtle foam dimples
+      ctx.fillStyle = '#fef9c3';
+      ctx.beginPath();
+      ctx.arc(mx - ballR * 0.3, my - ballR * 0.28, ballR * 0.34, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ca8a04';
+      ctx.beginPath();
+      ctx.arc(mx + ballR * 0.28, my + ballR * 0.16, ballR * 0.11, 0, Math.PI * 2);
+      ctx.arc(mx - ballR * 0.14, my + ballR * 0.36, ballR * 0.09, 0, Math.PI * 2);
+      ctx.arc(mx + ballR * 0.32, my - ballR * 0.26, ballR * 0.08, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+
+    // Standard meteor tail & core
     ctx.strokeStyle = s.accentColor;
     ctx.lineWidth = 0.65;
     ctx.lineCap = 'round';
@@ -1174,7 +1467,6 @@ export class ArenaRenderer {
     ctx.stroke();
     ctx.globalAlpha = 1;
 
-    // Meteor core
     ctx.fillStyle = s.color;
     ctx.strokeStyle = OUTLINE;
     ctx.lineWidth = 0.12;
@@ -1210,6 +1502,35 @@ export class ArenaRenderer {
       ctx.beginPath();
       ctx.arc(0, 0, b.radius * (0.35 + p * 0.75), 0, Math.PI * 2);
       ctx.stroke();
+    } else if (b.kind === 'bounce_ring') {
+      // Expanding double bounce ring for Fuel foam ball impact.
+      const bounce = p < 0.45 ? (p / 0.45) * 1.12 : 1.12 - ((p - 0.45) / 0.55) * 0.12;
+      ctx.strokeStyle = b.color;
+      ctx.lineWidth = 0.28 * (1 - p * 0.55);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, b.radius * bounce, b.radius * bounce * 0.72, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = b.accentColor ?? '#ffffff';
+      ctx.lineWidth = 0.14 * (1 - p * 0.5);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, b.radius * (0.4 + p * 0.6), b.radius * (0.4 + p * 0.6) * 0.72, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (b.kind === 'shockwave') {
+      // Comic radial shockwave burst for Shaked -> Ape transform!
+      ctx.strokeStyle = b.color;
+      ctx.lineWidth = 0.3 * (1 - p * 0.5);
+      ctx.beginPath();
+      ctx.arc(0, 0, b.radius * (0.28 + p * 0.85), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = b.accentColor ?? '#78350f';
+      ctx.lineWidth = 0.14 * (1 - p * 0.4);
+      for (let i = 0; i < 8; i++) {
+        const a = (Math.PI * 2 * i) / 8;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * b.radius * (0.3 + p * 0.35), Math.sin(a) * b.radius * (0.3 + p * 0.35));
+        ctx.lineTo(Math.cos(a) * b.radius * (0.55 + p * 0.6), Math.sin(a) * b.radius * (0.55 + p * 0.6));
+        ctx.stroke();
+      }
     } else if (b.kind === 'dust' || b.kind === 'puff') {
       const count = b.kind === 'puff' ? 6 : 4;
       for (let i = 0; i < count; i++) {

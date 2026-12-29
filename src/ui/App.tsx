@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CARDS, CARD_MAP } from '../data/cards';
+import { ALL_CARDS, CARD_MAP } from '../data/cards';
 import { DEFAULT_ARENA, WORLD_HEIGHT, WORLD_WIDTH } from '../data/arenas';
 import { updateCpuAi } from '../engine/ai';
 import { soundEngine } from '../engine/audio';
@@ -47,7 +47,7 @@ export const App: React.FC = () => {
   // Main fixed-timestep simulation + Canvas render loop.
   useEffect(() => {
     const renderer = new ArenaRenderer();
-    renderer.preloadThemeAndCards(DEFAULT_ARENA, CARDS);
+    renderer.preloadThemeAndCards(DEFAULT_ARENA, ALL_CARDS);
     rendererRef.current = renderer;
 
     let rafId = 0;

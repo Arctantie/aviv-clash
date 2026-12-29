@@ -73,6 +73,18 @@ class SoundEngine {
         case 'ko':
           this.playPop();
           break;
+        case 'charge_hit':
+          this.playTone(220, 560, 0.14, 'sawtooth', 0.14);
+          this.playBoom(0.2);
+          break;
+        case 'summon':
+          this.playTone(360, 720, 0.14, 'triangle', 0.09);
+          this.playTone(540, 880, 0.12, 'sine', 0.07, 0.06);
+          break;
+        case 'transform':
+          this.playTone(180, 520, 0.25, 'sawtooth', 0.14);
+          this.playBoom(0.26);
+          break;
       }
     }
   }
